@@ -424,10 +424,14 @@ def review_decisions(result, segments, edits, missed):
         decision, reason = entry.get('decision'), entry.get('reason')
         if key in missed:
             decision, reason = 'open', 'The public sources could not verify this term.'
-        elif decision not in ('keep', 'open', 'edit') or not isinstance(reason, str) or not reason.strip() or (
+        elif decision not in ('keep', 'open', 'edit', 'exception') or not isinstance(reason, str) or not reason.strip() or (
                 (decision == 'edit') != (key in edits)) or decision == 'keep' and not row['target'].strip():
             decision, reason = 'open', 'This segment needs an individual review.'
-        records.append({'id': key, 'decision': decision, 'reason': reason.strip()[:1200]})
+        record = {'id': key, 'decision': decision, 'reason': reason.strip()[:1200]}
+        question = follow_up(entry.get('question'))
+        if decision == 'open' and question:
+            record['question'] = question
+        records.append(record)
     return records
 
 
@@ -507,9 +511,25 @@ def ai(d):
         reported = {item['id']:item for item in result.get('reviews', []) if isinstance(item, dict) and isinstance(item.get('id'), str)} if isinstance(result.get('reviews'), list) else {}
         for record in records:
             key = record['id']
+            entry = reported.get(key, {})
+            if record['decision'] == 'exception':
+                warning = entry.get('warning')
+                matches = [item for item in context['qaWarnings'] or [] if isinstance(item, dict) and
+                           item.get('id') == key and item.get('message') == warning]
+                evidence = matching_evidence(entry.get('evidence'), allowed[key], context, guidance)
+                project_ids = {ref['id'] for ref in context['referenceEvidence']
+                               if ref['kind'] in ('file','attachment','assignment','drive')}
+                rule = [item for item in evidence if
+                        (item['kind'] == 'reference' and (not item.get('sourceId') or item['sourceId'] in project_ids))
+                        or (item['kind'] == 'cat' and item.get('resource') in ('TB','NT','note'))]
+                if len(matches) == 1 and rule and allowed[key]['target'].strip():
+                    record.update(warning=warning, evidence=rule, automatic=entry.get('automatic') is True)
+                else:
+                    record.update(decision='open',reason='This warning needs a verified project exception.')
+                continue
             if record['decision'] != 'keep':
                 continue
-            evidence = matching_evidence(reported.get(key, {}).get('evidence'), allowed[key], context, guidance)
+            evidence = matching_evidence(entry.get('evidence'), allowed[key], context, guidance)
             if key in lookup_sources and not any(item.get('sourceId') in lookup_sources[key] for item in evidence):
                 record.update(decision='open', reason='Review the public source before accepting this term.')
             elif evidence:

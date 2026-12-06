@@ -70,6 +70,22 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(record['evidence'][0]['url'],page['url'])
                 self.assertEqual(record['evidence'][0]['line'],2)
 
+    def test_native_exception_needs_an_exact_warning_and_project_rule(self):
+        row = segment('1')
+        rule = 'The approved product name stays in English.'
+        for kind, warning, expected in [('reference','Untranslated','exception'),
+                                         ('reference','Spelling','open'),('source','Untranslated','open')]:
+            decision = dict(id='1', decision='exception', reason='Approved product name.',
+                            warning=warning, automatic=True,
+                            evidence=[{'kind':kind,'excerpt':rule if kind=='reference' else row['source']}])
+            request=data([row],warnings=[{'id':'1','message':'Untranslated'}])
+            request['references']=rule
+            with patch.object(server,'openai_json',return_value={'answer':'','proposals':[],'reviews':[decision]}):
+                verdict,=server.ai(request)['reviews']
+            self.assertEqual(verdict['decision'],expected)
+            if expected=='exception':
+                self.assertEqual(verdict['evidence'][0]['excerpt'],rule)
+
     def test_private_or_unverifiable_terms_remain_open(self):
         rows = [segment('1'),segment('2'),segment('3')]
         with patch.object(server,'provider_response',side_effect=ValueError()) as outbound:

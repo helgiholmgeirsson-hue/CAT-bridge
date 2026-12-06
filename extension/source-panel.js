@@ -319,12 +319,12 @@
       return full();
     }
 
-    function draft(extension) {
+    function draft(extension,question) {
       if (!contact) return;
       const subject = /^re:/i.test(contact.subject) ? contact.subject : 'Re: ' + (contact.subject || 'Translation assignment');
       const body = extension ? 'Could we extend the deadline for this assignment to [proposed date, time and time zone]?'
         + (contact.deadline ? '\n\nThe assignment currently lists ' + contact.deadline + '.' : '') + '\n\nPlease let me know what works for you.'
-        : 'Could you clarify [question about this assignment]?' + '\n\nThanks for your help.';
+        : (question || 'Could you clarify [question about this assignment]?') + '\n\nThanks for your help.';
       $('referenceDraftText').value = `To: ${contact.address}\nSubject: ${subject}\n\nHi,\n\n${body}\n\nBest regards,`;
       $('referenceDraft').hidden = false;
       $('referenceDraftText').focus();
@@ -372,7 +372,8 @@
       render();
       event('Google sources disconnected.');
     });
-    return {render, reset, stop, full, setMode, defaultMode, sourceUrl:id=>sources.get(id)?.url,
+    return {render, reset, stop, full, setMode, defaultMode, canDraft:()=>mode==='full' && Boolean(contact),
+      draftQuery:question=>draft(false,question), sourceUrl:id=>sources.get(id)?.url,
       setDefault:value=>{if(modes.includes(value))localStorage.setItem(modeKey,value);}, mode: () => mode,
       evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows),
       referenceStatus: () => mode === 'basic' ? null : {

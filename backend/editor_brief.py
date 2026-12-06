@@ -138,8 +138,12 @@ For each edit also return a corresponding entry in proposals with the complete t
 specific reason and evidence. Use keep only after comparing an existing complete target
 to the source, references, instructions and applicable warnings. Use open for real
 uncertainty, an unresolved warning, missing context or a change that cannot be made
-reliably. Continue reviewing the other segments. A missing proposal alone never approves
-a target. For a keep, include exact evidence where available, especially any public
+reliably. For an open segment include one focused question with two or three choices
+when the translator can settle it. Continue reviewing the other segments. A missing proposal alone never approves
+a target. Within native QA only, return decision "exception" when the complete target is
+correct and a specific project instruction or approved term explicitly justifies the warning.
+Include the exact warning in "warning" and the applicable rule in "evidence". Set
+"automatic":true only when that exception is unambiguous. For a keep, include exact evidence where available, especially any public
 source used to settle a name. Keep the answer brief. Phrase already displays its own warnings."""
 
 RESEARCH = """Full Discovery may research public names, brands and published terms.

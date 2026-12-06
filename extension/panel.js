@@ -124,7 +124,7 @@ async function current() {
 }
 async function rpc(op, params={}) {
   const t=await current();
-  if (!t.active && ['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick'].includes(op)) {
+  if (!t.active && ['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick','qaIgnoreVerified'].includes(op)) {
     throw Error('Switch to the attached editor tab before continuing.');
   }
   let r;
@@ -705,6 +705,7 @@ async function testAI() {
 
 function proposalIssue(edit) {
   if (edit.error) return edit.error;
+  if (edit.decision==='exception') return 'Review the project exception.';
   const original=edit.qaReview ? {...edit.before,confirmed:false} : edit.before;
   if (!(snap?.demo ? eligible(original) : draftable(original))) return 'The segment is outside the editable scope.';
   try {
@@ -739,7 +740,7 @@ function readChange(key) {
   return entry;
 }
 
-function rememberOriginal(row,target,confirmed=row.confirmed,related=null) {
+function rememberOriginal(row,target,confirmed=row.confirmed,related=null,explanation=null) {
   const key=changeKey(row.id);
   if (!key) throw Error('Sign in to CAT Bridge before applying a Phrase edit.');
   const previous=readChange(key);
@@ -748,13 +749,14 @@ function rememberOriginal(row,target,confirmed=row.confirmed,related=null) {
   }
   // Keep the original available even if the browser closes after a write and before readback.
   const original=previous?.original??row;
-  const record={original,last:row,pending:target,pendingConfirmed:confirmed,related:related||previous?.related};
+  const record={original,last:row,pending:target,pendingConfirmed:confirmed,related:related||previous?.related,
+    explanation:explanation||previous?.explanation};
   localStorage.setItem(key,JSON.stringify(record));
   return {key,record,previous};
 }
 
 function commitHistory(saved,row) {
-  localStorage.setItem(saved.key,JSON.stringify({original:saved.record.original,last:row,related:saved.record.related}));
+  localStorage.setItem(saved.key,JSON.stringify({original:saved.record.original,last:row,related:saved.record.related,explanation:saved.record.explanation}));
 }
 
 function withJobLock(action) {
@@ -767,11 +769,11 @@ function withJobLock(action) {
   });
 }
 
-function phraseMutation(before,target,confirmed,perform) {
-  return withJobLock(()=>writeAndObserve(before,target,confirmed,perform));
+function phraseMutation(before,target,confirmed,perform,explanation=null) {
+  return withJobLock(()=>writeAndObserve(before,target,confirmed,perform,explanation));
 }
 
-async function writeAndObserve(before,target,confirmed,perform) {
+async function writeAndObserve(before,target,confirmed,perform,explanation) {
   const attached=tab, rev=revision;
   const ensureCurrent=()=>{if(tab!==attached||revision!==rev)throw Error('The review was stopped or the job changed.');};
   const current=await rpc('reveal',{id:before.id,position:before.position});
@@ -790,10 +792,10 @@ async function writeAndObserve(before,target,confirmed,perform) {
     const row=await rpc('reveal',{id:match.id,position:match.position});
     ensureCurrent();
     if (!C.same(match,row)) throw Error('A repeated segment changed. Refresh the editor before continuing.');
-    repeats.push({row,saved:rememberOriginal(row,target,confirmed,before.id)});
+    repeats.push({row,saved:rememberOriginal(row,target,confirmed,before.id,explanation)});
   }
   ensureCurrent();
-  const saved=rememberOriginal(before,target,confirmed);
+  const saved=rememberOriginal(before,target,confirmed,null,explanation);
   try {
     const after=await perform();
     ensureCurrent();
@@ -904,6 +906,12 @@ function renderChangeHistory() {
     const diff=node('details');
     diff.append(node('summary','Compare targets'),node('p','Original · '+(entry.original.target||'(empty)')),
       node('p','Last recorded · '+(entry.last.target||'(empty)')));
+    diff.append(button('Show in Phrase',()=>rpc('reveal',{id:entry.original.id,position:entry.original.position})));
+    if (entry.explanation) {
+      const why=renderProposalReason({id:entry.original.id,...entry.explanation});
+      why.querySelector('.original-suggestion').hidden=entry.explanation.originalTarget===entry.last.target;
+      diff.append(why);
+    }
     details.append(diff);
   }
   details.append(button('Clear history',()=>setQuestion({
@@ -975,6 +983,12 @@ function showProposals() {
 
 function renderProposal(edit,updateBatch) {
   const card=node('div',undefined,'proposal');
+  if (edit.decision==='exception') {
+    card.append(node('strong','Project exception · segment '+edit.id),renderProposalReason(edit),
+      button('Accept exception',()=>acceptReviewException(edit),'primary'),
+      button('Show in Phrase',()=>goToWarning(edit.qaIssue)),button('Leave open',()=>leaveReviewOpen(edit)));
+    return card;
+  }
   let checkbox;
   if (viewAllProposals) {
     const pick=document.createElement('label');
@@ -1059,6 +1073,7 @@ function renderProposalReason(edit) {
   why.open=Boolean(edit.reasonOpen);
   why.ontoggle=()=>{edit.reasonOpen=why.open;};
   const original=node('p','Original suggestion · '+edit.originalTarget,'sub original-suggestion');
+  original.hidden=edit.decision==='exception';
   why.append(node('summary','Why'),original,node('p',edit.reason));
   const labels={source:'Source',target:'Current target',reference:'Submitted reference',
     qa:'Phrase QA',workflow:'Workflow guide',cat:'CAT pane'};
@@ -1101,7 +1116,9 @@ async function applyProposals(batch,asDraft=false) {
         const update=()=>edit.qaReview && edit.before.confirmed
           ? rpc('restoreTarget',{before:edit.before,text:edit.target,confirmed:false})
           : rpc('update',{before:edit.before,text:edit.target});
-        const row=snap.nativePhrase?await phraseMutation(edit.before,edit.target,false,update):await update();
+        const explanation={reason:edit.reason,originalTarget:edit.originalTarget,
+          evidence:(edit.evidence||[]).map(item=>({...item,url:item.url||sourcePanel.sourceUrl(item.sourceId)}))};
+        const row=snap.nativePhrase?await phraseMutation(edit.before,edit.target,false,update,explanation):await update();
         if (tab!==attached) return;
         const expected={...C.expectedTarget(edit.before,snap.demo?edit.target.trim():edit.target),confirmed:false};
         if (!C.same(expected,row)) {
@@ -1351,7 +1368,7 @@ async function runPhraseQA(onRead,existing) {
   run.held.delete('editor');
   for(const row of rows)run.held.delete(row.id);
   return startJobReview(
-    'Review the supplied native Phrase QA warnings. Propose justified target corrections and use Why for the explanation. Keep the warning list in Phrase. Mention any decision that needs attention. Never ignore a warning.',
+    'Review the supplied native Phrase QA warnings. Propose justified target corrections and use Why for the explanation. Keep the warning list in Phrase. Mention any decision that needs attention. Only propose a warning exception when an exact project rule or approved term establishes it.',
     rows,{baseline:qa},run,
   );
 }

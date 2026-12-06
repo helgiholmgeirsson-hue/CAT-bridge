@@ -62,6 +62,9 @@ async function dispatch(message) {
       await wait(80);
       return qa();
     }
+    case 'qaIgnoreVerified':
+      if (!builtin || !message.reason?.trim()) throw Error('A verified Phrase exception is required.');
+      return phrase.ignoreVerifiedIssue(message);
     case 'qaClick': return builtin && !message.ignore ? phrase.goToQAIssue(message) : qaClick(message);
     case 'filter': return filter(message);
   }

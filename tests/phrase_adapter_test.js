@@ -182,6 +182,22 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
       });
       const nativeBlur = input.blur.bind(input);
       input.blur = () => { blurs.push(index+1); save(); nativeBlur(); };
+      if (rows[index].nativeTagged) {
+        const inline=(kind,token)=>{
+          const tag=document.createElement('span');
+          tag.className='te_tag te_tag_'+kind;
+          tag.dataset.tagId='1';tag.dataset.tagContent=token;
+          tag.contentEditable='false';tag.textContent='1';return tag;
+        };
+        for (const [container,value] of [[source,rows[index].source],[target,rows[index].target]]) {
+          const text=document.createElement('span');
+          text.className='te_txt';text.textContent=value;
+          container.replaceChildren(inline('open','{1>'),text,inline('close','<1}'));
+        }
+        target.contentEditable='true';
+        target.addEventListener('mousedown',event=>{event.stopImmediatePropagation();target.focus();},true);
+        target.addEventListener('input',()=>{rows[index].target=target.querySelector('.te_txt').textContent;});
+      }
       if (index === 2) {
         source.innerHTML = `<span class="te_tag te_tag_open" data-tag-id="1" data-tag-content="{1&gt;" data-tag-type="Font" title='Type: Font Content: &lt;Font html:Color="#FF0000"&gt;'>1<span>private label</span></span><span class="te_txt">Save up to </span><span class="te_tag te_tag_close" data-tag-id="1" data-tag-content="&lt;1}">1</span><span class="te_txt">50% today.</span>`;
       }
@@ -421,6 +437,21 @@ async function testPhraseAdapter() {
   check(scroller.querySelector('.twe_active .twe_position')?.textContent === '3', 'Open the warning’s segment');
   const allQA = await adapter.loadMoreQA();
   check(allQA.issues.length === 3 && !allQA.more, 'Load additional warnings via Phrase');
+  const ignore=qaFixture.qaBody.querySelector('[aria-label="Ignore"]');
+  ignore.onclick=()=>ignore.closest('tr').querySelector('.type-column').classList.add('qa-ignored');
+  await reject(()=>adapter.ignoreVerifiedIssue({...qa.issues[0],message:'Changed'}),'Reject an altered exception');
+  check((await adapter.ignoreVerifiedIssue(qa.issues[0])).issues[0].ignored,'Verify the exact native ignore action');
+
+  rows[10].nativeTagged=true;
+  rows[10].target='Keep the client’s original tone and '+('every supporting word '.repeat(16))+'intact.';
+  rows[10].source='Preserve the complete text.';
+  populate();
+  const tagged=row(11);
+  const updated=await adapter.applyTarget(tagged,tagged.target.replace('original','approved'));
+  check(updated.target===tagged.target.replace('original','approved') && updated.targetTags.length===2
+    && updated.targetTags[1].offset===updated.target.length,'Edit a long tagged target and read back its complete text and tag positions');
+  const restored=await adapter.restoreTarget(updated,tagged.target,false);
+  check(CATCore.same(tagged,restored),'Restore the entire long target and its inline tags');
   qaFixture.qaRun.onclick = () => { qaFixture.qaBody.textContent = 'No warnings found'; };
   const emptyQA = await adapter.runQA();
   check(emptyQA.ready && emptyQA.issues.length === 0, 'Recognize a finished QA run with no warnings');

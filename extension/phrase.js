@@ -933,6 +933,28 @@
       });
     }
 
+    function ignoreVerifiedIssue(expected) {
+      return handleQA(async () => {
+        const panel=qaPanel();
+        if (!panel || currentView(doc).jobStatus!=='Accepted') throw Error('Open QA in the accepted Phrase job.');
+        const matching=()=>qaEntries(panel).filter(entry=>entry.issue.id===expected.id && entry.issue.message===expected.message);
+        const entries=matching();
+        const entry=entries[0];
+        if (entries.length!==1 || entry.issue.index!==expected.index || entry.issue.ignored) throw Error('The Phrase warning changed. Run QA again.');
+        const controls=[...entry.row.querySelectorAll('[aria-label="Ignore" i], [title="Ignore" i]')].filter(enabled);
+        const buttons=controls.filter(element=>!controls.some(other=>other!==element && element.contains(other)));
+        if (buttons.length!==1) throw Error('Phrase did not expose a unique Ignore control for this warning.');
+        buttons[0].click();
+        const observed=await waitFor(()=>{
+          requireQAPanel(panel);
+          const rows=matching();
+          return qa().ready && (rows.length===0 || rows.length===1 && rows[0].issue.ignored);
+        });
+        if (!observed) throw Error('Phrase did not verify the exception. Inspect its QA pane.');
+        return qa();
+      });
+    }
+
     function goToQAIssue(expected) {
       return handleQA(async () => {
         const panel = qaPanel();
@@ -962,7 +984,7 @@
       discover, discoveryProgress: () => discoveryProgress,
       stop: () => { cancelled = true; return {stopped: scanning || discovering || writing || handlingQA}; },
       reveal, applyTarget, restoreTarget, confirmSegment: before => setConfirmation(before, true),
-      qa, runQA, loadMoreQA, goToQAIssue,
+      qa, runQA, loadMoreQA, goToQAIssue, ignoreVerifiedIssue,
     };
   }
 
