@@ -226,7 +226,7 @@
         issues = [];
         update('Reading the reference link…');
         if (W.driveLink(url.href)) {
-          if (!W.grants().includes('drive')) throw Error('Connect Drive in Setup to read this link.');
+          if (!W.grants().includes('drive')) throw Error('Connect Drive in Settings to read this link.');
           const results = await W.findDrive([url.href], job, signal, file => readFile(file, signal));
           live();
           results.sources.forEach(source => add(source, url.href));
@@ -275,7 +275,7 @@
           catch (error) { live(); issues.push(error.message); }
         }
         if (!sources.size && !issues.length) issues.push(W.configured()
-          ? 'Connect Gmail or Drive in Setup, or give Full a website to start from.'
+          ? 'Connect Gmail or Drive in Settings, or give Full a website to start from.'
           : 'Add a project or company link to start. Google sources appear in configured builds.');
       });
     }

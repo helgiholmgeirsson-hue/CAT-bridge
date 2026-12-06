@@ -59,6 +59,7 @@ try:
             sources.evaluate((root/'extension'/script).read_text())
         print(sources.evaluate('testWorkspaceSources()'))
         managed=browser.new_page()
+        managed.set_viewport_size({'width': 320, 'height': 620})
         managed.goto('http://127.0.0.1:8765/demo')
         managed.set_content((root/'extension/panel.html').read_text())
         for script in ('proposal_preview_test.js','workspace_test.js'):

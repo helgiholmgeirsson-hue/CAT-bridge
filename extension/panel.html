@@ -1,33 +1,35 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CAT Bridge</title><link rel="stylesheet" href="panel.css"></head><body>
-<header><div class="brand"><div class="logo">CB</div><div><h1>CAT Bridge</h1><p id="version">Version 0.7.0</p></div></div><span class="pill" id="status">Not attached</span></header>
-<section class="job">
-  <div class="jobline"><span id="job">No job connected</span><button id="attach" class="primary">Attach tab</button></div>
-  <div class="sub" id="workflow">Open Phrase or the synthetic demo.</div>
-  <div class="stats"><div><label>Rows read</label><b id="count">—</b></div><div><label>Confirmed</label><b id="confirmed">—</b></div><div><label>Editable</label><b id="eligible">—</b></div></div>
-  <div class="toolbar"><button id="scan">Refresh mounted rows</button><button id="scanView" hidden>Scan editor view</button><button id="stop" class="stop">Stop</button><button id="openDemo">Demo editor</button></div>
-  <p class="notice" id="scope">Open an editor and attach its tab.</p>
+<header>
+  <div class="brand"><div class="logo" aria-hidden="true">CB</div><h1>CAT Bridge</h1></div>
+  <div class="header-actions"><span class="pill" id="status" hidden>Not attached</span><button id="stop" class="stop" hidden>Stop</button></div>
+</header>
+<section id="welcome" class="welcome" aria-label="Get started" hidden>
+  <div class="welcome-card">
+    <section id="startAccount" aria-labelledby="startHeading">
+      <h2 id="startHeading">Sign in to CAT Bridge</h2>
+      <p>Open a Phrase job to start Discovery and work with the assistant.</p>
+      <div class="start-actions"><button id="signInAccount" class="primary">Continue with Google</button><button id="signInEmail">Use email</button></div>
+    </section>
+    <section id="startTerms" aria-labelledby="startTermsHeading" hidden>
+      <h2 id="startTermsHeading" tabindex="-1">Accept AI processing terms</h2>
+      <p id="startTermsDetail"></p>
+      <div class="start-actions"><button id="acceptStartTerms" class="primary">Accept and continue</button></div>
+    </section>
+    <button id="continueBasic" class="quiet">Use Basic Discovery without AI</button>
+  </div>
 </section>
-<nav><button class="nav on" data-tab="chat">Chat</button><button class="nav" data-tab="discovery">Discovery</button><button class="nav" data-tab="segments">Segments</button><button class="nav" data-tab="qa">QA</button><button class="nav" data-tab="setup">Setup</button></nav>
-<main>
-<div class="tab" id="chat">
-  <section id="tasks" aria-labelledby="taskHeading" hidden>
-    <h2 id="taskHeading">What would you like to do?</h2>
-    <label id="editReviewLabel" for="editReviewMode" hidden>Edit review</label>
-    <select id="editReviewMode" hidden><option value="each">Review one suggestion at a time</option><option value="batch">Review suggestions as a batch</option><option value="automatic">Apply supported fixes and run QA</option></select>
-    <p id="editReviewHint" class="sub" hidden>Uses selected segments or the current Phrase view.</p>
-    <div class="toolbar"><button id="previewTask" class="primary" hidden></button><button id="qaTask"></button></div>
+<main id="workspace" hidden>
+  <section class="job">
+    <div class="jobline"><span id="job">No job connected</span><button id="attach">Attach tab</button><button id="openDemo">Demo editor</button></div>
+    <div class="sub" id="workflow"></div>
   </section>
-  <div id="messages" aria-live="polite"><div class="bubble assistant">Attach an editor tab to get started.</div></div>
-  <section id="question" class="segcard" aria-labelledby="questionTitle" hidden>
-    <h2 id="questionTitle" tabindex="-1"></h2>
-    <p id="questionDetail" class="sub"></p>
-    <label id="questionInputLabel" for="questionInput" hidden></label>
-    <input id="questionInput" type="password" autocomplete="off" hidden>
-    <div id="questionChoices" class="toolbar"></div>
-  </section>
-  <div id="proposals"></div>
-  <div id="composer" class="composer"><textarea id="message" aria-label="Chat instruction" placeholder="Ask a question or give an instruction…" rows="3"></textarea><div class="toolbar"><button id="send" class="primary">Send</button><button id="clearChat">Clear chat</button></div></div>
-</div>
+<nav aria-label="Job tools">
+  <button class="nav" data-tab="discovery" aria-controls="discovery" aria-expanded="false">Discovery</button>
+  <button class="nav" data-tab="segments" aria-controls="segments" aria-expanded="false">Segments</button>
+  <button class="nav" data-tab="qa" aria-controls="qa" aria-expanded="false">QA</button>
+  <button class="nav" data-tab="setup" aria-controls="setup" aria-expanded="false">Settings</button>
+</nav>
+<div id="toolTray" hidden>
 <div class="tab" id="discovery" hidden>
   <section class="segcard" aria-labelledby="discoveryTitle">
     <div class="jobline"><h2 id="discoveryTitle">Discovery</h2><select id="discoveryMode" aria-label="Discovery for this job">
@@ -65,6 +67,12 @@
   </section>
 </div>
 <div class="tab" id="segments" hidden>
+  <details class="segcard">
+    <summary>Editor view details</summary>
+    <div class="stats"><div><span>Rows read</span><b id="count">—</b></div><div><span>Confirmed</span><b id="confirmed">—</b></div><div><span>Editable</span><b id="eligible">—</b></div></div>
+    <p class="notice" id="scope"></p>
+    <div class="toolbar"><button id="scan">Refresh mounted rows</button><button id="scanView" hidden>Scan editor view</button></div>
+  </details>
   <div class="toolbar" id="demoFilters"><input id="sourceFilter" placeholder="Source filter"><input id="targetFilter" placeholder="Target filter"><button id="filter">Apply</button><button id="clearFilter">Clear</button></div>
   <label for="segmentLookup">Find a segment in these results</label>
   <input id="segmentLookup" type="search" placeholder="Segment number">
@@ -94,8 +102,8 @@
     <div class="toolbar"><button id="connectGmail">Connect Gmail</button><button id="connectDrive">Connect Drive</button><button id="disconnectGoogle" hidden>Disconnect Google sources</button></div>
   </section>
   <section id="managedAccount" hidden>
-    <h2>CAT Bridge account</h2><p id="accountState" class="sub"></p>
-    <div class="toolbar"><button id="signInAccount" class="primary">Continue with Google</button><button id="signInEmail">Use email</button><button id="signOutAccount" hidden>Sign out</button></div>
+    <h2>CAT Bridge account</h2>
+    <div class="toolbar"><span id="accountState" class="sub"></span><button id="signOutAccount" hidden>Sign out</button></div>
   </section>
   <section id="localAISetup">
   <h2>Local backend</h2>
@@ -115,5 +123,33 @@
   <hr>
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
+  <p class="sub">Version 0.7.1</p>
 </div>
+</div>
+<section id="chat" aria-label="Chat">
+  <div class="conversation">
+    <section id="tasks" aria-labelledby="taskHeading" hidden>
+      <h2 id="taskHeading">What would you like to do?</h2>
+      <div class="toolbar"><button id="previewTask" class="primary" hidden></button><button id="qaTask"></button></div>
+      <details id="editOptions" hidden><summary>Edit review options</summary>
+        <label for="editReviewMode" class="visually-hidden">Edit review</label>
+        <select id="editReviewMode"><option value="each">Review one suggestion at a time</option><option value="batch">Review suggestions as a batch</option><option value="automatic">Apply supported fixes and run QA</option></select>
+        <p id="editReviewHint" class="sub" hidden>Uses selected segments or the current Phrase view.</p>
+      </details>
+    </section>
+    <div id="messages" aria-live="polite"></div>
+    <section id="question" class="segcard" aria-labelledby="questionTitle" hidden>
+      <h2 id="questionTitle" tabindex="-1"></h2>
+      <p id="questionDetail" class="sub"></p>
+      <label id="questionInputLabel" for="questionInput" hidden></label>
+      <input id="questionInput" type="password" autocomplete="off" hidden>
+      <div id="questionChoices" class="toolbar"></div>
+    </section>
+    <div id="proposals"></div>
+  </div>
+  <div id="composer" class="composer">
+    <textarea id="message" aria-label="Chat instruction" placeholder="Ask a question or give an instruction…" rows="2"></textarea>
+    <div class="toolbar"><button id="clearChat" class="quiet">Clear chat</button><button id="send" class="primary">Send</button></div>
+  </div>
+</section>
 </main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="panel.js"></script></body></html>

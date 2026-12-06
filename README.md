@@ -4,7 +4,7 @@ CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned
 
 ## Start a job
 
-Open a Phrase web editor job and click CAT Bridge in the browser toolbar. The panel attaches and starts Discovery. Use **Attach tab** if the browser hides the job address. Reload a job that was already open when you installed or updated the extension.
+Open CAT Bridge from the Chrome toolbar. The managed build starts with **Continue with Google**, with email available as an alternative. Accept the AI processing terms once per account in this browser, or choose **Use Basic Discovery without AI** to read the editor. CAT Bridge detects the active Phrase job and starts Discovery automatically. **Attach tab** is available when automatic attachment fails. Reload a job that was already open when you installed or updated the extension.
 
 | Discovery mode | Sources |
 | --- | --- |
@@ -12,7 +12,7 @@ Open a Phrase web editor job and click CAT Bridge in the browser toolbar. The pa
 | Enhanced | Editor resources plus the reference files, folders and links you choose. |
 | Full | Editor resources, relevant assignment email and attachments, linked Drive files, and related pages on linked company sites. It finds a reply address and deadline when the matching assignment contains them. |
 
-Set your default once in **Setup**. Use the mode selector in **Discovery** to change the scope for the attached job. Connect Gmail or Drive in Setup if your build offers Google sources. Google shows the read-access grant when you connect. Full reuses that grant when you open a matching job. Use **Disconnect Google sources** in Setup to remove connected findings and stop automatic Google access.
+Set your default in **Settings**. Use the mode selector in **Discovery** to change the scope for the attached job. Connect Gmail or Drive in Settings if your build offers Google sources. Google shows the read-access grant when you connect. Full reuses that grant when you open a matching job. Use **Disconnect Google sources** in Settings to remove connected findings and stop automatic Google access.
 
 **Choose files** or **Choose folder** reads text, Markdown, CSV, TSV, Office Word and Excel, ODT, TMX, TBX, and XLIFF references. PDFs with selectable text and public HTTPS links use the connected CAT Bridge service. Add a Drive link with Drive connected to open a shared file or folder. Full follows relevant public pages from the links it finds for the job. Source cards show what was found, and the attention list identifies material that needs a different link or access. References are held for the attached job.
 
@@ -20,7 +20,7 @@ Discovery reports the number of segments and match checks it verified. Clear Phr
 
 ## Review and QA
 
-Open **Chat** and choose the suggested task for the assigned translation, MTPE, or revision workflow. Accept the AI processing terms on first use if your project permits OpenAI processing. The acceptance is saved in the browser, and you can revoke it in **Setup**.
+Choose the suggested translation, MTPE or revision task above the conversation, or type an instruction. **Discovery**, **Segments** and **Settings** expand above the conversation while the composer stays onscreen. You can revoke the AI processing terms in **Settings**.
 
 The [startup brief](backend/editor_brief.py) accompanies each AI request. It explains the assigned linguist’s role, how to use the job’s references, what counts as a justified edit, and how to report Phrase actions. Each request also includes the applicable job evidence and separate coverage for the editor scan and reference search. Expand **Why** to see each proposal’s reason and verified excerpts with their source and line where available.
 
@@ -38,7 +38,7 @@ Chat can reveal a named segment, run native Phrase QA, or open the confirmation 
 
 Unzip `CAT_Bridge_v0.7.0.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
 
-Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Setup** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Setup for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
+Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Settings** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Settings for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
 
 ## Managed deployment
 

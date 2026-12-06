@@ -5,7 +5,9 @@ const account=globalThis.CATAccount;
 const managed=Boolean(account.config);
 const aiTermsKey='catbridge.openaiTermsVersion';
 const aiTermsVersion='2';
+const aiTermsText='When you request AI assistance, CAT Bridge sends relevant segments, instructions, reference excerpts, QA findings and recent chat to OpenAI. In Enhanced and Full, references can include excerpts from selected files, websites and connected Google sources. Use AI on projects that allow this processing. This choice applies to future AI requests in this browser. You can revoke it in Settings.';
 let tab=null, snap=null, selected=new Set(), proposals=[], report=null, history=[], revision=0, busy=false, abort=null;
+let workspaceOpen=!managed, basicOnly=false, autoAttachPending=false;
 let draft=null, pageIndex=0;
 let question=null, backendConnection=null;
 let discovery=null, discoveryRunning=false;
@@ -37,8 +39,19 @@ function node(tag,v,cls){const e=document.createElement(tag);if(v!==undefined)te
 function button(label,fn,cls){const b=node('button',label,cls);b.onclick=()=>guard(fn);return b;}
 function event(s){text($('event'),s);}
 function bubble(role,s){const e=node('div',s,'bubble '+role);$('messages').append(e);e.scrollIntoView({block:'end'});}
-function toggle(name){document.querySelectorAll('.tab').forEach(e=>e.hidden=e.id!==name);document.querySelectorAll('.nav').forEach(e=>e.classList.toggle('on',e.dataset.tab===name));}
-document.querySelectorAll('.nav').forEach(e=>e.onclick=()=>toggle(e.dataset.tab));
+function toggle(name) {
+  $('toolTray').hidden=name==='chat';
+  $('toolTray').scrollTop=0;
+  document.querySelectorAll('.tab').forEach(pane=>pane.hidden=pane.id!==name);
+  document.querySelectorAll('.nav').forEach(control=>{
+    const open=control.dataset.tab===name;
+    control.classList.toggle('on',open);
+    control.setAttribute('aria-expanded',String(open));
+  });
+}
+document.querySelectorAll('.nav').forEach(control=>{
+  control.onclick=()=>toggle(control.getAttribute('aria-expanded')==='true'?'chat':control.dataset.tab);
+});
 function clearProposals(){proposals=[];proposalIndex=0;selectedProposals.clear();$('proposals').replaceChildren();}
 function invalidate() {
   revision++;
@@ -50,6 +63,7 @@ function invalidate() {
   appliedTargets.clear();
   viewAllProposals=false;
   $('editReviewMode').value='each';
+  $('editOptions').open=false;
   clearProposals();
   report=null;
   discovery=null;
@@ -67,11 +81,29 @@ function invalidate() {
   pageIndex=0;
   $('segmentLookup').value='';
 }
-async function guard(fn){if(busy){event('Another action is running. Stop or wait for it to finish.');return;}busy=true;try{await fn();}catch(e){event(e.message||String(e));}finally{busy=false;}}
+async function guard(fn) {
+  if (busy) {
+    event('Another action is running. Stop or wait for it to finish.');
+    return;
+  }
+  busy=true;
+  renderEntry();
+  renderTasks();
+  try {
+    await fn();
+  } catch (error) {
+    event(error.message||String(error));
+  } finally {
+    busy=false;
+    renderEntry();
+    renderTasks();
+    if (autoAttachPending) queueAutoAttach();
+  }
+}
 function set(id,fn){$(id).onclick=()=>guard(fn);}
 async function current() {
   const attached=tab;
-  if (!attached) throw Error('Attach a tab first.');
+  if (!attached) throw Error(managed?'Open a Phrase job first.':'Attach a tab first.');
   const live=await chrome.tabs.get(attached.id);
   if (tab!==attached || !phraseConnection.matchesTab(attached,live)) throw Error('Tab changed. Reattach.');
   return live;
@@ -91,28 +123,58 @@ async function rpc(op, params={}) {
   return r.value;
 }
 
-async function attach() {
-  const [t]=await chrome.tabs.query({active:true,currentWindow:true});
+function isPhraseEditor(url) {
+  return Boolean(globalThis.CATPhrase.editorIdentity(url) || globalThis.CATPhrase.shellJobId(url));
+}
+
+async function attachActiveEditor() {
+  autoAttachPending=false;
+  const [active]=await chrome.tabs.query({active:true,currentWindow:true});
+  if (!active || (snap && tab && phraseConnection.matchesTab(tab,active))) return;
+  if (isPhraseEditor(active.url) || (managed && !active.url)) await attach(active,true);
+}
+
+function queueAutoAttach() {
+  if (!managed || !workspaceOpen) return;
+  autoAttachPending=true;
+  if (!busy) void guard(attachActiveEditor);
+}
+
+async function attach(candidate, automatic=false) {
+  const rev=revision;
+  const t=candidate || (await chrome.tabs.query({active:true,currentWindow:true}))[0];
   if (!Number.isInteger(t?.id) || t.id < 0) throw Error('Chrome did not return an active tab. Switch to the Phrase editor tab.');
   if (t.url && !C.allowedURL(t.url)) throw Error('Switch to the Phrase job editor or the local demo, then attach.');
   const page=t.url?new URL(t.url):null;
   if (page?.origin==='https://cloud.memsource.com' && page.pathname==='/web/job2/list') {
     throw Error('Open a job from the Phrase Jobs list and attach from its editor tab.');
   }
+  if (t.url || !automatic) event('Connecting to the active editor…');
+  let connection;
+  try {
+    connection=await phraseConnection.connect(t);
+  } catch (error) {
+    // Chrome may withhold the address of a new tab. An unanswered editor probe
+    // must leave the existing job and its conversation intact.
+    if (automatic && !t.url && /No Phrase editor responded/.test(error.message)) return;
+    throw error;
+  }
+  const attached={id:t.id,url:t.url,...connection};
+  const live=await chrome.tabs.get(t.id);
+  if (revision!==rev) return;
+  if (!live.active || !phraseConnection.matchesTab(attached,live)) throw Error('Switch to the intended Phrase job and try again.');
   invalidate();
-  tab=null;
+  tab=attached;
   snap=null;
   render();
-  event('Connecting to the active editor…');
-  const connection=await phraseConnection.connect(t);
-  tab={id:t.id,url:t.url,...connection};
+  if (basicOnly) await sourcePanel.setMode('basic');
   await refresh();
   toggle('chat');
   event('Editor attached.');
   if (snap.nativePhrase) {
     await runDiscovery();
   } else if (!snap.demo) {
-    bubble('assistant','Open Setup to use the manual read mapping or generate diagnostics.');
+    bubble('assistant','Open Settings to use the manual read mapping or generate diagnostics.');
   }
 }
 
@@ -159,15 +221,28 @@ function previewTask() {
   if (snap?.nativePhrase && snap.jobStatus==='Accepted') return previewTasks.get(snap.workflow);
 }
 
+function renderEntry() {
+  $('workspace').hidden=!workspaceOpen;
+  $('welcome').hidden=workspaceOpen;
+  $('status').hidden=!workspaceOpen;
+  $('stop').hidden=!workspaceOpen||!busy;
+  const termsStep=Boolean(backendConnection && !acceptedAiTerms());
+  $('startAccount').hidden=termsStep;
+  $('startTerms').hidden=!termsStep;
+  for (const id of ['signInAccount','signInEmail','acceptStartTerms','continueBasic']) $(id).disabled=busy;
+}
+
 function renderTasks() {
   const task=previewTask();
-  $('tasks').hidden=Boolean(question) || (!snap?.nativePhrase && !snap?.demo);
+  $('tasks').hidden=Boolean(question) || discoveryRunning || (!snap?.nativePhrase && !snap?.demo);
   $('question').hidden=!question;
-  $('composer').hidden=Boolean(question);
+  $('message').disabled=$('send').disabled=busy || Boolean(question) || !snap;
+  $('clearChat').disabled=busy || Boolean(question);
+  $('previewTask').disabled=$('qaTask').disabled=busy;
   $('proposals').hidden=Boolean(question);
   $('previewTask').hidden=!task;
   const hasReview=Boolean(task&&snap?.nativePhrase);
-  $('editReviewMode').hidden=$('editReviewLabel').hidden=!hasReview;
+  $('editOptions').hidden=!hasReview;
   const automatic=hasReview&&$('editReviewMode').value==='automatic';
   $('editReviewHint').hidden=!automatic;
   text($('previewTask'),automatic?'Start automatic editing':task?.label);
@@ -197,9 +272,13 @@ function setQuestion(next) {
 }
 
 function render() {
+  renderEntry();
   text($('status'),snap?.demo?'Demo connected':snap?.nativePhrase?'Phrase connected':snap?'Mapped reader':'Not attached');
-  text($('job'),snap?.job||'No job connected');
-  text($('workflow'),snap?`${snap.workflowLabel||snap.workflow} · ${snap.sourceLang||'?'} → ${snap.targetLang||'?'}${snap.jobStatus?' · '+snap.jobStatus:''}`:'Open Phrase or the synthetic demo.');
+  text($('job'),snap?.job||(managed?'Open a Phrase job':'No job connected'));
+  $('job').title=snap?.job||'';
+  $('attach').hidden=managed && Boolean(snap);
+  text($('workflow'),snap?`${snap.workflowLabel||snap.workflow} · ${snap.sourceLang||'?'} → ${snap.targetLang||'?'}${snap.jobStatus?' · '+snap.jobStatus:''}`
+    :managed?'Discovery starts when the editor opens.':'Open Phrase or the practice editor.');
   text($('count'),snap?.segments.length??'—');
   text($('confirmed'),snap?.segments.filter(s=>s.confirmed===true).length??'—');
   text($('eligible'),snap?.segments.filter(s=>snap.nativePhrase?draftable(s):eligible(s)).length??'—');
@@ -380,13 +459,13 @@ async function runDiscovery() {
   const rev = revision;
   if (!snap?.nativePhrase) throw Error('Attach a Phrase editor tab first.');
   discoveryRunning = true;
+  renderTasks();
   $('runDiscovery').disabled = true;
   $('discoveryFacts').hidden = true;
   $('discoveryDetails').hidden = true;
   $('discoveryProgress').hidden = false;
   $('discoveryProgress').removeAttribute('value');
   text($('discoveryStatus'), 'Reading the Phrase job…');
-  toggle('discovery');
   event('Discovery is reading the editor…');
   let running = true;
   async function poll() {
@@ -419,7 +498,7 @@ function chosen(){return snap?.segments.filter(s=>selected.has(s.id))||[];}
 async function request(path, data, signal) {
   const token=managed ? (await account.session())?.token : $('token').value.trim();
   if (!token) {
-    const error=Error(managed ? 'Sign in to CAT Bridge in Setup.' : 'Connect the local CAT Bridge service in Setup to read web links and PDFs or use AI.');
+    const error=Error(managed ? 'Sign in to CAT Bridge to continue.' : 'Connect the local CAT Bridge service in Settings to read web links and PDFs or use AI.');
     if (managed) error.code='account_required';
     throw error;
   }
@@ -460,10 +539,8 @@ async function renderAccount() {
   $('openDemo').hidden=managed;
   if (!managed) return;
   const signed=Boolean(await account.session());
-  $('signInAccount').hidden=signed;
-  $('signInEmail').hidden=signed;
   $('signOutAccount').hidden=!signed;
-  text($('accountState'),signed?'Signed in':'Sign in with Google or email to use AI and read web references.');
+  text($('accountState'),signed?'Signed in':'Basic Discovery');
 }
 
 async function connectManagedService() {
@@ -505,6 +582,22 @@ async function signIn(provider) {
   renderAiTerms();
   render();
   event('CAT Bridge account connected.');
+  if (acceptedAiTerms()) basicOnly=false;
+}
+
+async function openWorkspace(basic=false) {
+  workspaceOpen=true;
+  basicOnly=basic;
+  render();
+  event('Open a Phrase job to start Discovery.');
+  await attachActiveEditor();
+}
+
+async function startManaged(provider) {
+  event('Signing in to CAT Bridge…');
+  await signIn(provider);
+  if (acceptedAiTerms()) return openWorkspace();
+  $('startTermsHeading').focus();
 }
 
 function forgetBackend() {
@@ -1234,6 +1327,14 @@ function acceptedAiTerms() {
   return Boolean(key&&localStorage.getItem(key)===aiTermsVersion);
 }
 
+function recordAiTerms() {
+  const key=termsStorageKey();
+  if (!key) throw Error('Reconnect your CAT Bridge account first.');
+  localStorage.setItem(key, aiTermsVersion);
+  basicOnly=false;
+  renderAiTerms();
+}
+
 function renderAiTerms() {
   const accepted = acceptedAiTerms();
   text($('aiTermsState'), accepted ? 'AI processing terms accepted' : 'AI processing terms are shown on first use');
@@ -1261,12 +1362,9 @@ function authorizeAI(plan) {
   if (acceptedAiTerms()) return executeRequest(plan);
   setQuestion({
     title:'Accept AI processing terms',
-    detail:'When you request AI assistance, CAT Bridge sends relevant segments, instructions, reference excerpts, QA findings and recent chat to OpenAI. In Enhanced and Full, references can include excerpts from selected files, websites and connected Google sources. Use AI on projects that allow this processing. This choice applies to future AI requests in this browser. You can revoke it in Setup.',
+    detail:aiTermsText,
     actions:[{label:'Accept and continue',primary:true,run:()=>{
-      const key=termsStorageKey();
-      if (!key) throw Error('Reconnect your CAT Bridge account first.');
-      localStorage.setItem(key, aiTermsVersion);
-      renderAiTerms();
+      recordAiTerms();
       return executeRequest(plan);
     }}],
   });
@@ -1417,7 +1515,7 @@ async function send(preview=false) {
   }
   if (snap.demo && /^confirm all( segments)?$/.test(command)) return confirmDemo();
   if (/^confirm (?:the )?selected(?: segments)?$/.test(command)) {
-    if (!selected.size) throw Error('Select segments in the Segments tab first.');
+    if (!selected.size) throw Error('Choose segments under Segments first.');
     return reviewSelected();
   }
   if (/^confirm (?:the )?(?:applied edits|segments you edited)$/.test(command)) {
@@ -1577,13 +1675,14 @@ async function finishAutomaticBatch(plan) {
   return runPhraseQA();
 }
 
-set('attach',attach);
+set('attach',()=>attach());
 set('scan',async()=>{await refresh();event('Mounted rows refreshed.');});
 set('scanView',scanView);
 set('runDiscovery',runDiscovery);
 $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
   revision++;
+  autoAttachPending=false;
   abort?.abort();
   sourcePanel.stop();
   setQuestion(null);
@@ -1605,19 +1704,23 @@ $('questionInput').onkeydown=key=>{
 set('connect',connectBackend);
 set('configureAI',()=>configureAI($('apiKey')));
 set('testAI',testAI);
-set('signInAccount',()=>signIn('google'));
-set('signInEmail',()=>signIn('email'));
+set('signInAccount',()=>startManaged('google'));
+set('signInEmail',()=>startManaged('email'));
+set('continueBasic',()=>openWorkspace(true));
+set('acceptStartTerms',()=>{
+  recordAiTerms();
+  return openWorkspace();
+});
 set('signOutAccount',async()=>{
   await account.signOut();
   backendConnection=null;
-  sourcePanel.reset();
-  history=[];
-  appliedTargets.clear();
-  clearProposals();
-  setQuestion(null);
-  $('messages').replaceChildren();
-  $('references').value='';
-  pendingQAIssue=null;
+  workspaceOpen=false;
+  basicOnly=false;
+  autoAttachPending=false;
+  invalidate();
+  tab=null;
+  snap=null;
+  toggle('chat');
   render();
   renderAiTerms();
   await renderAccount();
@@ -1646,8 +1749,26 @@ set('downloadReport',async()=>{if(!report)return;const u=URL.createObjectURL(new
 set('pick',async()=>{event('Click an element in the editor within 25 seconds; Esc cancels.');const r=await rpc('pick');$('diagnostics').hidden=false;text($('diagnostics'),JSON.stringify(r,null,2));event('Element inspection returned.');});
 set('applyMap',async()=>{const map=JSON.parse($('mapping').value);await rpc('map',{map});closeDraft();await refresh();event('Read mapping applied.');});
 set('resetMap',async()=>{$('mapping').value=JSON.stringify(defaultMap,null,2);await rpc('map',{map:{}});closeDraft();await refresh();event('Mapping reset.');});
-chrome.tabs.onUpdated.addListener((id,change)=>{if(tab?.id===id&&(change.url||change.status==='loading')){invalidate();tab=null;snap=null;render();event('Tab navigated. Reattach to continue.');}});
-chrome.tabs.onRemoved.addListener(id=>{if(tab?.id===id){invalidate();tab=null;snap=null;render();event('Editor tab closed.');}});
+chrome.tabs.onActivated.addListener(queueAutoAttach);
+chrome.tabs.onUpdated.addListener((id,change,updated)=>{
+  if (tab?.id===id && (change.url || change.status==='loading')) {
+    invalidate();
+    tab=null;
+    snap=null;
+    render();
+    event(managed?'Waiting for Phrase to load…':'Tab navigated. Reattach to continue.');
+  }
+  if (updated?.active && change.status==='complete') queueAutoAttach();
+});
+chrome.tabs.onRemoved.addListener(id=>{
+  if (tab?.id!==id) return;
+  invalidate();
+  tab=null;
+  snap=null;
+  render();
+  event('Editor tab closed.');
+  queueAutoAttach();
+});
 const sourcePanel=globalThis.CATSourcePanel.create({
   current:()=>snap?.nativePhrase&&tab?{...snap,attachment:tab}:null,
   request, guard, event,
@@ -1664,12 +1785,9 @@ const sourcePanel=globalThis.CATSourcePanel.create({
 });
 render();
 renderAiTerms();
-renderAccount().then(async()=>{
-  if (managed && await account.session()) {
-    await connectManagedService();
-  }
-}).catch(()=>{});
-chrome.tabs.query({active:true,currentWindow:true}).then(([active])=>{
-  const url=active?.url;
-  if (globalThis.CATPhrase.editorIdentity(url) || globalThis.CATPhrase.shellJobId(url)) guard(attach);
-}).catch(()=>{});
+text($('startTermsDetail'), aiTermsText);
+void guard(async()=>{
+  await renderAccount();
+  if (!managed) return attachActiveEditor();
+  if (await account.session()) await startManaged();
+});

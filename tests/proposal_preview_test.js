@@ -13,6 +13,8 @@ function mockProposalWorkflow() {
   };
   const listeners = new Set();
   const tabEvent = {addListener() {}};
+  let activeTab = tab;
+  let onActivate;
   const attempted = [];
   const applied = [];
   const confirmed = [];
@@ -92,7 +94,8 @@ function mockProposalWorkflow() {
       addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn),
     }},
     tabs: {
-      query: async () => [tab], get: async () => tab, onUpdated: tabEvent, onRemoved: tabEvent,
+      query: async () => [activeTab], get: async () => tab, onUpdated: tabEvent, onRemoved: tabEvent,
+      onActivated: {addListener: fn => {onActivate = fn;}},
       async sendMessage(id, message, target) {
         if (message.op === 'locatePhrase') {
           for (const listener of [...listeners]) listener({
@@ -141,7 +144,20 @@ function mockProposalWorkflow() {
       },
     },
   };
-  return {attempted, applied, confirmed, backendCalls, chatRequests, editorCalls};
+  return {attempted, applied, confirmed, backendCalls, chatRequests, editorCalls,
+    activateWebsite() {
+      tab.active = false;
+      activeTab = {id: 100, active: true, url: 'https://www.example.test/'};
+      onActivate();
+    },
+    activateAnotherEditor() {
+      tab.id++;
+      frame.documentId = 'FixtureDoc' + tab.id;
+      tab.active = true;
+      activeTab = tab;
+      onActivate();
+    },
+  };
 }
 
 async function testProposalPreview({attempted, applied, confirmed, backendCalls, chatRequests, editorCalls}) {
@@ -149,7 +165,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   const cards = () => [...byId('proposals').querySelectorAll('.proposal')];
   const status = () => byId('event').textContent;
   const asking = title => !byId('question').hidden && byId('questionTitle').textContent === title
-    && byId('tasks').hidden && byId('composer').hidden && byId('proposals').hidden;
+    && byId('tasks').hidden && byId('message').disabled && byId('proposals').hidden;
   function choose(label) {
     const option = [...byId('questionChoices').querySelectorAll('button')].find(item => item.textContent === label);
     if (!option) throw Error('Missing choice ' + label + ' · ' + status());
@@ -164,12 +180,12 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   }
   byId('attach').click();
   await expect(() => byId('status').textContent === 'Phrase connected' && status() === 'Discovery complete.'
-    && !byId('discovery').hidden && backendCalls.length === 0, 'Attach to the hidden tab address and discover locally');
+    && byId('toolTray').hidden && backendCalls.length === 0, 'Attach to the hidden tab address and discover locally');
   await expect(() => !byId('tasks').hidden && byId('previewTask').textContent === 'Preview post-edits',
     'Offer the assigned MTPE action');
   document.querySelector('[data-tab="segments"]').click();
   byId('rows').querySelector('[aria-label="Select segment 2"]').click();
-  document.querySelector('[data-tab="chat"]').click();
+  document.querySelector('[data-tab="segments"]').click();
   byId('message').value = 'A separate question.';
   byId('previewTask').click();
   await expect(() => asking('Which segments should I use?') && backendCalls.length === 0, 'Ask about scope first');

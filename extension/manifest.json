@@ -1,5 +1,5 @@
 {
-  "manifest_version":3,"name":"CAT Bridge","version":"0.7.0","description":"Find job references, use translation resources, review edits, and run QA in Phrase.",
+  "manifest_version":3,"name":"CAT Bridge","version":"0.7.1","description":"Find job references, use translation resources, review edits, and run QA in Phrase.",
   "minimum_chrome_version":"114",
   "permissions":["activeTab","scripting","sidePanel"],"host_permissions":["http://127.0.0.1:8765/*","https://editor.memsource.com/*"],
   "content_scripts":[{"matches":["https://editor.memsource.com/twe/translation/job/*"],"js":["core.js","phrase.js","content.js"],"all_frames":true,"run_at":"document_idle"}],

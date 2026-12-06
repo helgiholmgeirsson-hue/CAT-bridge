@@ -107,11 +107,11 @@ async function testWorkspaceSources() {
 }
 
 function mockManagedPanel() {
-  mockProposalWorkflow();
+  const {editorCalls, activateWebsite, activateAnotherEditor} = mockProposalWorkflow();
   globalThis.CATConfig = {account: {api: 'https://bridge.example', issuer: 'https://identity.example/',
     clientId: 'native-client', audience: 'https://bridge.example'}};
   const sessions = new Map();
-  const calls = {requests: 0, logins: 0, health: 0};
+  const calls = {requests: 0, logins: 0, health: 0, editorCalls, activateWebsite, activateAnotherEditor};
   chrome.identity = {
     getRedirectURL: path => 'https://extension-fixture.chromiumapp.org/' + path,
     async launchWebAuthFlow({url}) {
@@ -157,6 +157,7 @@ function mockManagedPanel() {
 async function testManagedPanel() {
   const el = id => document.getElementById(id);
   const nav = tab => document.querySelector(`[data-tab="${tab}"]`).click();
+  const scans = () => managedFixture.editorCalls.filter(op => op === 'discover').length;
   async function wait(condition, label) {
     for (let i = 0; i < 120; i++) {
       if (condition()) return;
@@ -164,32 +165,53 @@ async function testManagedPanel() {
     }
     throw Error(label + ' · ' + el('event').textContent);
   }
-  const asking = name => !el('question').hidden && el('questionTitle').textContent === name;
-  const choose = () => el('questionChoices').querySelector('.primary').click();
-  el('attach').click();
-  await wait(() => el('event').textContent === 'Discovery complete.', 'Attach and discover before signing in');
-  nav('chat');
-  el('previewTask').click();
-  await wait(() => asking('Sign in to CAT Bridge'), 'Offer account sign-in from the task');
-  if (el('questionChoices').querySelector('.primary').textContent !== 'Continue with Google') {
-    throw Error('Google should be the primary hosted sign-in action.');
+  await wait(() => !el('welcome').hidden && !el('signInAccount').disabled, 'Show the managed welcome');
+  if (!el('workspace').hidden || el('signInAccount').textContent !== 'Continue with Google'
+    || managedFixture.editorCalls.length) {
+    throw Error('Sign-in belongs on the first screen, before editor activity.');
   }
-  choose();
-  await wait(() => asking('Accept AI processing terms') && managedFixture.requests === 0, 'Require the account’s consent before the first AI request');
+  el('signInAccount').click();
+  await wait(() => !el('startTerms').hidden && !el('acceptStartTerms').disabled && managedFixture.requests === 0,
+    'Show the account’s one-time AI terms as the next step');
   if (managedFixture.health<2 || managedFixture.logins!==1) throw Error('Wait for hosting to start without repeating Google sign-in.');
-  choose();
+  if (!el('workspace').hidden || scans()) throw Error('Keep Discovery behind the initial choices.');
+  el('acceptStartTerms').click();
+  await wait(() => el('event').textContent === 'Discovery complete.' && !el('previewTask').disabled,
+    'Attach the active Phrase frame and discover it without a click');
+  if (el('workspace').hidden || !el('attach').hidden || scans() !== 1) throw Error('Discovery should attach the active job once.');
+
+  nav('discovery');
+  if (el('discovery').hidden || el('chat').hidden) throw Error('Discovery opens beside the persistent conversation.');
+  nav('setup');
+  const composer = el('composer').getBoundingClientRect();
+  if (!el('discovery').hidden || el('setup').hidden || composer.height <= 0 || composer.bottom > window.innerHeight) {
+    throw Error('Keep the composer onscreen when the Settings drawer is open.');
+  }
+  if (!el('localAISetup').hidden || el('managedAccount').hidden) throw Error('Managed Settings should omit local key fields.');
+
+  el('previewTask').click();
   await wait(() => managedFixture.requests === 1 && el('event').textContent.startsWith('Response received'), 'Use managed AI after accepting the terms');
   el('previewTask').click();
   await wait(() => managedFixture.requests === 2 && el('event').textContent.startsWith('Response received'), 'Reuse the signed-in account and its consent');
+  managedFixture.activateWebsite();
+  await wait(() => !el('send').disabled, 'Keep the previous job while visiting a website');
+  if (scans() !== 1 || !el('messages').textContent.includes('Reviewed fixture segments.')) {
+    throw Error('Opening a reference website should preserve the attached job and chat.');
+  }
+  managedFixture.activateAnotherEditor();
+  await wait(() => scans() === 2 && !el('send').disabled, 'Discover the newly active editor automatically');
+  if (el('messages').textContent.includes('Reviewed fixture segments.')) throw Error('A new editor should start a fresh conversation.');
+
   nav('setup');
-  if (!el('localAISetup').hidden || el('managedAccount').hidden) throw Error('Managed setup should show sign-in instead of key fields.');
   el('signOutAccount').click();
-  await wait(() => el('event').textContent === 'Signed out of CAT Bridge.', 'Clear the old account session');
-  nav('chat');
-  el('previewTask').click();
-  await wait(() => asking('Sign in to CAT Bridge'), 'Start a new account session');
-  choose();
-  await wait(() => asking('Accept AI processing terms') && managedFixture.requests === 2,
+  await wait(() => el('event').textContent === 'Signed out of CAT Bridge.' && !el('signInAccount').disabled,
+    'Return to the welcome after signing out');
+  if (!el('workspace').hidden || el('welcome').hidden) throw Error('Clear the old session and its job.');
+  el('signInAccount').click();
+  await wait(() => !el('startTerms').hidden && !el('continueBasic').disabled && managedFixture.requests === 2,
     'Keep the previous account’s consent separate from the new account');
-  return 'Managed panel passed: account sign-in, repeat AI requests, clean sign-out, and per-account consent.';
+  el('continueBasic').click();
+  await wait(() => scans() === 3 && !el('send').disabled && managedFixture.requests === 2,
+    'Allow an editor-only scan without accepting AI terms');
+  return 'Managed panel passed: sign-in first, one-time terms, automatic editor Discovery, persistent chat, and Basic mode.';
 }
