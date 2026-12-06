@@ -1,5 +1,5 @@
 """Exercise the actual adapter in Chromium against the synthetic editor. Extension messaging and demo URL identity are mocked."""
-import subprocess,sys,json,urllib.request,urllib.error,os
+import subprocess,sys,json,urllib.request,urllib.error,os,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
@@ -42,9 +42,14 @@ try:
         page.evaluate((root/'tests/phrase_adapter_test.js').read_text())
         print(page.evaluate("testPhraseAdapter()"))
         print(page.evaluate("testPhraseDiscovery()"))
-        preview=browser.new_page()
-        preview.goto('http://127.0.0.1:8765/demo')
-        preview.set_content((root/'extension/panel.html').read_text())
+        def open_panel_fixture(viewport=None):
+            panel=browser.new_page(viewport=viewport) if viewport else browser.new_page()
+            url='http://127.0.0.1:8765/panel-fixture'
+            html=re.sub(r'<script[^>]+></script>','',(root/'extension/panel.html').read_text())
+            panel.route(url,lambda route:route.fulfill(content_type='text/html',body=html))
+            panel.goto(url)
+            return panel
+        preview=open_panel_fixture()
         preview.evaluate((root/'tests/proposal_preview_test.js').read_text())
         preview.evaluate("globalThis.previewFixture=mockProposalWorkflow()")
         for script in ('config.js','core.js','phrase.js','phrase-connection.js','references.js','workspace.js',
@@ -58,10 +63,7 @@ try:
         for script in ('references.js','workspace.js','account.js'):
             sources.evaluate((root/'extension'/script).read_text())
         print(sources.evaluate('testWorkspaceSources()'))
-        managed=browser.new_page()
-        managed.set_viewport_size({'width': 320, 'height': 620})
-        managed.goto('http://127.0.0.1:8765/demo')
-        managed.set_content((root/'extension/panel.html').read_text())
+        managed=open_panel_fixture({'width':320,'height':620})
         managed.add_style_tag(path=root/'extension/panel.css')
         for script in ('proposal_preview_test.js','workspace_test.js'):
             managed.evaluate((root/'tests'/script).read_text())
