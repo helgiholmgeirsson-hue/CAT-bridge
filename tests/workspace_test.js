@@ -111,7 +111,7 @@ function mockManagedPanel() {
   globalThis.CATConfig = {account: {api: 'https://bridge.example', issuer: 'https://identity.example/',
     clientId: 'native-client', audience: 'https://bridge.example'}};
   const sessions = new Map();
-  const calls = {requests: 0, logins: 0};
+  const calls = {requests: 0, logins: 0, health: 0};
   chrome.identity = {
     getRedirectURL: path => 'https://extension-fixture.chromiumapp.org/' + path,
     async launchWebAuthFlow({url}) {
@@ -134,6 +134,12 @@ function mockManagedPanel() {
     const url = new URL(input);
     if (url.origin === 'https://identity.example' && url.pathname === '/oauth/token') {
       return new Response(JSON.stringify({token_type: 'Bearer', access_token: 'a'.repeat(128), expires_in: 3600}));
+    }
+    if (url.origin === 'https://bridge.example' && url.pathname === '/health') {
+      if (options.headers?.Authorization) throw Error('The health check must omit credentials.');
+      calls.health++;
+      if (calls.health===1) return new Response('<title>Starting service</title>');
+      return new Response(JSON.stringify({ok:true}));
     }
     if (url.origin !== 'https://bridge.example' || options.headers.Authorization !== 'Bearer ' + 'a'.repeat(128)) {
       throw Error('Managed requests must use only the account session.');
@@ -170,6 +176,7 @@ async function testManagedPanel() {
   }
   choose();
   await wait(() => asking('Accept AI processing terms') && managedFixture.requests === 0, 'Require the account’s consent before the first AI request');
+  if (managedFixture.health<2 || managedFixture.logins!==1) throw Error('Wait for hosting to start without repeating Google sign-in.');
   choose();
   await wait(() => managedFixture.requests === 1 && el('event').textContent.startsWith('Response received'), 'Use managed AI after accepting the terms');
   el('previewTask').click();

@@ -466,10 +466,41 @@ async function renderAccount() {
   text($('accountState'),signed?'Signed in':'Sign in with Google or email to use AI and read web references.');
 }
 
+async function connectManagedService() {
+  const login=await account.session();
+  if (!login) throw Error('Sign in to CAT Bridge first.');
+  const rev=revision;
+  const deadline=Date.now()+90000;
+  // A free hosting instance can serve a loading page while the service starts.
+  // Wake it with a public health request before sending the account token.
+  event('Connecting to the hosted service…');
+  while (revision===rev && Date.now()<deadline) {
+    const response=await fetch(new URL('/health',account.config.api),{
+      credentials:'omit',redirect:'error',signal:AbortSignal.timeout(8000),
+    }).catch(()=>null);
+    const health=response?.ok ? await response.json().catch(()=>null) : null;
+    if (health?.mode==='setup') throw Error('CAT Bridge hosting is still being configured.');
+    if (health?.ok===true) {
+      if (revision!==rev) break;
+      const connection=await request('/pair',{},AbortSignal.timeout(12000));
+      if ((await account.session())?.token!==login.token) return;
+      backendConnection=connection;
+      renderAiTerms();
+      render();
+      return;
+    }
+    await new Promise(resolve=>setTimeout(resolve,1500));
+  }
+  throw Error(revision===rev?'The hosted service did not finish starting. Try connecting again.':'Connection stopped.');
+}
+
 async function signIn(provider) {
-  await account.signIn(provider);
-  try { backendConnection=await request('/pair',{},AbortSignal.timeout(8000)); }
-  catch (error) { await account.signOut(); throw error; }
+  if (!await account.session()) await account.signIn(provider);
+  try { await connectManagedService(); }
+  catch (error) {
+    if (error.code==='account_required') await account.signOut();
+    throw error;
+  }
   await renderAccount();
   renderAiTerms();
   render();
@@ -1635,9 +1666,7 @@ render();
 renderAiTerms();
 renderAccount().then(async()=>{
   if (managed && await account.session()) {
-    backendConnection=await request('/pair',{},AbortSignal.timeout(8000));
-    renderAiTerms();
-    render();
+    await connectManagedService();
   }
 }).catch(()=>{});
 chrome.tabs.query({active:true,currentWindow:true}).then(([active])=>{
