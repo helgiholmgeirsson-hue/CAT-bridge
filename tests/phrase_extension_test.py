@@ -211,9 +211,10 @@ def run_in_chromium(token):
             expect(panel.locator('#questionTitle')).to_have_text('Accept AI processing terms')
             panel_click(panel.get_by_role('button', name='Accept and continue', exact=True))
             expect(panel.locator('#proposalTarget1')).to_have_value('En enkel dansk tekst.')
-            panel_click(panel.locator('.proposal summary'))
-            expect(panel.locator('.proposal blockquote')).to_have_text(REFERENCE)
-            expect(panel.locator('.proposal details')).to_contain_text('Style guide.docx · line 2')
+            why = panel.locator('.proposal details').filter(has=panel.get_by_text('Why', exact=True))
+            panel_click(why.locator('summary'))
+            expect(why.locator('blockquote')).to_have_text(REFERENCE)
+            expect(why).to_contain_text('Style guide.docx · line 2')
 
             panel.locator('#proposalTarget1').fill(EDITED_TARGET)
             first = editor.locator('.twe_segment[data-position="0"]')
