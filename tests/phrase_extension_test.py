@@ -25,7 +25,7 @@ def fixture_model(messages):
     assert [row['id'] for row in context['segments']] == ['1', '7']
     assert context['references'] == f'Practice brief\n{REFERENCE}'
     assert [row['id'] for row in context['catEvidence']] == ['1', '7']
-    assert context['catEvidence'][0]['matches'][1]['type'] == 'TB'
+    assert context['catEvidence'][0]['matches'][0]['type'] == 'TB'
     return {'answer': 'One correction.', 'proposals': [{
         'id': '1', 'target': 'En enkel dansk tekst.',
         'reason': 'Uses everyday wording for the notice.',
