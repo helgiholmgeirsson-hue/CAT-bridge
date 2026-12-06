@@ -221,9 +221,11 @@
     };
   }
 
+  const usesCommandKey = view => /mac|iphone|ipad/i.test(view.navigator.platform);
+
   function selectTarget(input) {
     const view = input.ownerDocument.defaultView;
-    const apple = /mac|iphone|ipad/i.test(view.navigator.platform);
+    const apple = usesCommandKey(view);
     input.dispatchEvent(new view.KeyboardEvent('keydown', {
       key: 'a', code: 'KeyA', keyCode: 65, which: 65,
       ctrlKey: !apple, metaKey: apple, bubbles: true, cancelable: true, composed: true,
@@ -674,10 +676,14 @@
         const offset = session.scroll.scrollTop;
         dispatched = true;
         if (confirmed) control.click();
-        else control.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', {
-          key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-          ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, composed: true,
-        }));
+        else {
+          const view=doc.defaultView;
+          const apple=usesCommandKey(view);
+          control.dispatchEvent(new view.KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+            ctrlKey: !apple, metaKey: apple, shiftKey: true, bubbles: true, cancelable: true, composed: true,
+          }));
+        }
         const after = await waitFor(() => {
           const entry = findInView(session, before);
           if (!entry) {

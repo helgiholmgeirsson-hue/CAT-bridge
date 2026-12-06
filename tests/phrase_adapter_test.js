@@ -118,7 +118,8 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
       };
       const confirm = el.querySelector('.twe_confirm_icon button');
       el.addEventListener('keydown', event => {
-        if (event.code !== 'Enter' || !event.ctrlKey || !event.shiftKey
+        const platformModifier = /mac/i.test(navigator.platform) ? event.metaKey : event.ctrlKey;
+        if (event.code !== 'Enter' || !platformModifier || !event.shiftKey
           || editorSelection.size !== 1 || !editorSelection.has(index) || !rows[index].confirmed) return;
         rows[index].confirmed = false;
         save();
@@ -383,13 +384,17 @@ async function testPhraseAdapter() {
   check((await adapter.confirmSegment(toConfirm)).confirmed && confirmations.length===1,
     'A retry must leave a previously confirmed row confirmed');
   const stopRestore = event => {
-    if (event.code==='Enter' && event.ctrlKey && event.shiftKey) adapter.stop();
+    if (event.code==='Enter' && event.metaKey && event.shiftKey) adapter.stop();
   };
+  const navigatorPlatform=Object.getOwnPropertyDescriptor(navigator,'platform');
+  Object.defineProperty(navigator,'platform',{configurable:true,value:'MacIntel'});
   document.addEventListener('keydown',stopRestore);
   try {
     await reject(() => adapter.restoreTarget(confirmed,first.target,false), 'Stop restoration after unconfirming');
   } finally {
     document.removeEventListener('keydown',stopRestore);
+    if (navigatorPlatform) Object.defineProperty(navigator,'platform',navigatorPlatform);
+    else delete navigator.platform;
   }
   check(!row(1).confirmed && row(1).target===draft, 'A stopped restore leaves the verified draft text in Phrase');
   const restored=await adapter.restoreTarget(row(1),first.target,false);
