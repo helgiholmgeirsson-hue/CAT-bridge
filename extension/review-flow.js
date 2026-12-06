@@ -133,8 +133,9 @@ async function receiveReviewBatch(plan,response) {
   }
   readReviewedBatch(plan,response);
   if (!run.baseline && run.mode==='each' && response.answer) bubble('assistant',response.answer);
-  if (run.pending.length) return requestReviewBatch(run,run.instruction);
-  if (run.mode==='each' || (run.stage==='qa' && run.mode==='batch')) {
+  const guided=run.mode==='each' || (run.stage==='qa' && run.mode==='batch');
+  if (run.pending.length && (!guided || !run.candidates.length)) return requestReviewBatch(run,run.instruction);
+  if (guided) {
     proposals=run.candidates.sort((a,b)=>Number(a.decision==='keep')-Number(b.decision==='keep'));
     proposalIndex=0;
     run.candidates=[];
@@ -199,7 +200,7 @@ async function confirmReviewed(run,rows) {
 async function afterReview(run) {
   if (!reviewCurrent(run)) return;
   if (run.mode==='each') {
-    const open=run.held.size || [...run.ready.values()].some(row=>snap.segments.find(item=>item.id===row.id)?.confirmed!==true);
+    const open=run.held.size || snap.segments.some(row=>row.confirmed!==true);
     showStage(run,open?'Needs review':'Segment review finished',
       open?'Some targets are still open. You can inspect them or run Phrase QA.':'The reviewed targets have been checked in Phrase.');
     run.stage='awaitingQA';
@@ -246,6 +247,16 @@ async function applyReviewEdits(edits) {
   return finishManualReview(run);
 }
 
+async function applyReviewDraft(edit) {
+  const run=reviewRun;
+  const result=await applyProposals([edit],true);
+  if (!run || !reviewCurrent(run) || !result?.verified) return;
+  run.ready.delete(edit.id);
+  run.held.set(edit.id,'Saved as a draft for the translator.');
+  run.written+=result.verified;
+  return finishManualReview(run);
+}
+
 async function keepReviewTarget(edit) {
   const run=reviewRun;
   const result=await confirmPhraseSegments([edit.before],tab,revision);
@@ -271,6 +282,7 @@ async function finishManualReview(run) {
   showProposals();
   renderRunSummary();
   if (proposals.length) return;
+  if (run.pending.length) return requestReviewBatch(run,run.instruction);
   if (run.stage==='qa' || run.stage==='handoff') return finishHandoff(run,await collectPhraseQA());
   if (run.stage==='review') return afterReview(run);
 }

@@ -18,7 +18,7 @@ let pendingQAIssue=null;
 const selectedProposals=new Set();
 const appliedTargets=new Map();
 let proposalIndex=0, viewAllProposals=false;
-let applying=false;
+let applying=false, historyExpanded=false;
 const pageSize=50;
 const previewTasks=new Map([
   ['Translation',{
@@ -55,7 +55,14 @@ function toggle(name) {
 document.querySelectorAll('.nav').forEach(control=>{
   control.onclick=()=>toggle(control.getAttribute('aria-expanded')==='true'?'chat':control.dataset.tab);
 });
-function clearProposals(){proposals=[];proposalIndex=0;selectedProposals.clear();$('proposals').replaceChildren();}
+function clearProposals(){
+  const log=$('changeHistory');
+  if (log) historyExpanded=log.open;
+  proposals=[];
+  proposalIndex=0;
+  selectedProposals.clear();
+  $('proposals').replaceChildren();
+}
 function invalidate() {
   revision++;
   abort?.abort();
@@ -71,6 +78,7 @@ function invalidate() {
   reviewRun=null;
   $('editOptions').open=false;
   clearProposals();
+  historyExpanded=false;
   report=null;
   discovery=null;
   sourcePanel.reset();
@@ -882,7 +890,8 @@ function renderChangeHistory() {
   if (!keys.length) return null;
   const details=node('details',undefined,'segcard');
   details.id='changeHistory';
-  details.open=Boolean($('changeHistory')?.open);
+  details.open=$('changeHistory')?.open??historyExpanded;
+  details.ontoggle=()=>{if(details.isConnected)historyExpanded=details.open;};
   details.append(node('summary','Change history'));
   for (const key of keys) {
     let entry;
@@ -1006,7 +1015,7 @@ function renderProposal(edit,updateBatch) {
     }
     actions.append(button('Leave open',()=>leaveReviewOpen(edit)));
     const options=node('details',undefined,'edit-options');
-    draftButton=button('Apply as draft',()=>applyProposals([edit],true));
+    draftButton=button('Apply as draft',()=>applyReviewDraft(edit));
     options.append(node('summary','More'),draftButton);
     actions.append(options);
     if (edit.qaIssue) actions.append(button('Show in Phrase',()=>goToWarning(edit.qaIssue)));
@@ -1752,6 +1761,14 @@ async function executeRequest(plan) {
       text($('backendState'),'Connected · check API key');
       askForApiKey(plan,error.message);
       event(error.message);
+      return;
+    }
+    if (plan.reviewRun && reviewCurrent(plan.reviewRun)) {
+      const run=plan.reviewRun;
+      showStage(run,'Needs review','The AI service could not finish this batch. Your verified changes are saved.');
+      setQuestion({title:'Retry this review?',detail:error.message,
+        actions:[{label:'Retry review',primary:true,run:()=>executeRequest(plan)},
+          {label:'Leave these open and continue',run:()=>{setQuestion(null);return receiveReviewBatch(plan,{answer:'',reviews:[],proposals:[]});}}]});
       return;
     }
     throw error;
