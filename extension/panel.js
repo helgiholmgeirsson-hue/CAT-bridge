@@ -467,6 +467,7 @@ async function signIn() {
   try { backendConnection=await request('/pair',{},AbortSignal.timeout(8000)); }
   catch (error) { await account.signOut(); throw error; }
   await renderAccount();
+  renderAiTerms();
   event('CAT Bridge account connected.');
 }
 
@@ -965,8 +966,15 @@ function askForApiKey(plan,reason) {
   });
 }
 
+function termsStorageKey() {
+  if (!managed) return aiTermsKey;
+  const id=backendConnection?.consentId;
+  return /^[a-f0-9]{32}$/.test(id||'') ? `${aiTermsKey}:${id}` : null;
+}
+
 function acceptedAiTerms() {
-  return localStorage.getItem(aiTermsKey) === aiTermsVersion;
+  const key=termsStorageKey();
+  return Boolean(key&&localStorage.getItem(key)===aiTermsVersion);
 }
 
 function renderAiTerms() {
@@ -995,7 +1003,9 @@ function authorizeAI(plan) {
     title:'Accept AI processing terms',
     detail:'When you request AI assistance, CAT Bridge sends relevant segments, instructions, reference excerpts, QA findings and recent chat to OpenAI. In Enhanced and Full, references can include excerpts from selected files, websites and connected Google sources. Use AI on projects that allow this processing. This choice applies to future AI requests in this browser. You can revoke it in Setup.',
     actions:[{label:'Accept and continue',primary:true,run:()=>{
-      localStorage.setItem(aiTermsKey, aiTermsVersion);
+      const key=termsStorageKey();
+      if (!key) throw Error('Reconnect your CAT Bridge account first.');
+      localStorage.setItem(key, aiTermsVersion);
       renderAiTerms();
       return executeRequest(plan);
     }}],
@@ -1157,6 +1167,7 @@ async function executeRequest(plan) {
       backendConnection=null;
       await account.signOut();
       await renderAccount();
+      renderAiTerms();
       return authorizeAI(plan);
     }
     if (api && error.code==='pairing_token_mismatch') {
@@ -1271,11 +1282,21 @@ set('signInAccount',signIn);
 set('signOutAccount',async()=>{
   await account.signOut();
   backendConnection=null;
+  sourcePanel.reset();
+  history=[];
+  appliedTargets.clear();
+  clearProposals();
+  setQuestion(null);
+  $('messages').replaceChildren();
+  $('references').value='';
+  sourcePanel.render();
+  renderAiTerms();
   await renderAccount();
   event('Signed out of CAT Bridge.');
 });
 set('revokeAiTerms',()=>{
-  localStorage.removeItem(aiTermsKey);
+  const key=termsStorageKey();
+  if (key) localStorage.removeItem(key);
   renderAiTerms();
   event('AI permission revoked.');
 });
@@ -1302,16 +1323,24 @@ chrome.tabs.onRemoved.addListener(id=>{if(tab?.id===id){invalidate();tab=null;sn
 const sourcePanel=globalThis.CATSourcePanel.create({
   current:()=>snap?.nativePhrase&&tab?{...snap,attachment:tab}:null,
   request, guard, event,
-  onContextChange:()=>{
+  onContextChange:discardConnectedContent=>{
     revision++;
     history=[];
     setQuestion(null);
+    if (discardConnectedContent===true) {
+      clearProposals();
+      $('messages').replaceChildren();
+      showProposals();
+    }
   },
 });
 render();
 renderAiTerms();
 renderAccount().then(async()=>{
-  if (managed && await account.session()) backendConnection=await request('/pair',{},AbortSignal.timeout(8000));
+  if (managed && await account.session()) {
+    backendConnection=await request('/pair',{},AbortSignal.timeout(8000));
+    renderAiTerms();
+  }
 }).catch(()=>{});
 chrome.tabs.query({active:true,currentWindow:true}).then(([active])=>{
   const url=active?.url;

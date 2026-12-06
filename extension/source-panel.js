@@ -56,7 +56,11 @@
         remove.setAttribute('aria-label', 'Remove ' + source.title);
         remove.onclick = () => guard(() => {
           sources.delete(source.id);
-          if (source.kind === 'assignment') { contact = null; $('referenceDraft').hidden = true; }
+          if (source.kind === 'assignment') {
+            contact = null;
+            $('referenceDraft').hidden = true;
+            $('referenceDraftText').value = '';
+          }
           if (source.origin) seeds.delete(source.origin);
           onContextChange();
           // Source changes invalidate any earlier notice about the result count.
@@ -232,6 +236,7 @@
       await operation(async (job, signal, live, update) => {
         contact = null;
         $('referenceDraft').hidden = true;
+        $('referenceDraftText').value = '';
         issues = [];
         const grants = W.grants();
         const links = [...seeds];
@@ -318,9 +323,10 @@
       for (const [id, source] of sources) {
         if (['assignment', 'attachment', 'drive'].includes(source.kind) || (source.url && !source.origin)) sources.delete(id);
       }
-      onContextChange();
+      onContextChange(true);
       contact = null;
       $('referenceDraft').hidden = true;
+      $('referenceDraftText').value = '';
       render();
       event('Google sources disconnected.');
     });

@@ -99,3 +99,81 @@ async function testWorkspaceSources() {
   assert(rejected && await CATAccount.session() === null, 'Reject callbacks with the wrong state before exchanging the code.');
   return 'Workspace integration passed: matched Gmail, linked Drive, reusable grants, drafts data, and PKCE session handling.';
 }
+
+function mockManagedPanel() {
+  mockProposalWorkflow();
+  globalThis.CATConfig = {account: {api: 'https://bridge.example', issuer: 'https://identity.example/',
+    clientId: 'native-client', audience: 'https://bridge.example'}};
+  const sessions = new Map();
+  const calls = {requests: 0, logins: 0};
+  chrome.identity = {
+    getRedirectURL: path => 'https://extension-fixture.chromiumapp.org/' + path,
+    async launchWebAuthFlow({url}) {
+      calls.logins++;
+      const login = new URL(url);
+      const callback = new URL(login.searchParams.get('redirect_uri'));
+      callback.searchParams.set('state', login.searchParams.get('state'));
+      callback.searchParams.set('code', 'fixture-code');
+      return callback.href;
+    },
+  };
+  chrome.storage = {session: {
+    async get(key) { return {[key]: sessions.get(key)}; },
+    async set(entries) { for (const [key, value] of Object.entries(entries)) sessions.set(key, value); },
+    async remove(key) { sessions.delete(key); },
+  }};
+  const consentIds = ['a'.repeat(32), 'b'.repeat(32)];
+  consentIds.forEach(id => localStorage.removeItem('catbridge.openaiTermsVersion:' + id));
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.origin === 'https://identity.example' && url.pathname === '/oauth/token') {
+      return new Response(JSON.stringify({token_type: 'Bearer', access_token: 'a'.repeat(128), expires_in: 3600}));
+    }
+    if (url.origin !== 'https://bridge.example' || options.headers.Authorization !== 'Bearer ' + 'a'.repeat(128)) {
+      throw Error('Managed requests must use only the account session.');
+    }
+    if (url.pathname === '/pair') return new Response(JSON.stringify({ok:true, apiConfigured:true, consentId: consentIds[calls.logins - 1]}));
+    if (url.pathname === '/chat') {
+      calls.requests++;
+      return new Response(JSON.stringify({answer: 'Reviewed fixture segments.', proposals: []}));
+    }
+    throw Error('Unexpected managed route.');
+  };
+  globalThis.managedFixture = calls;
+}
+
+async function testManagedPanel() {
+  const el = id => document.getElementById(id);
+  const nav = tab => document.querySelector(`[data-tab="${tab}"]`).click();
+  async function wait(condition, label) {
+    for (let i = 0; i < 120; i++) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw Error(label + ' · ' + el('event').textContent);
+  }
+  const asking = name => !el('question').hidden && el('questionTitle').textContent === name;
+  const choose = () => el('questionChoices').querySelector('.primary').click();
+  el('attach').click();
+  await wait(() => el('event').textContent === 'Discovery complete.', 'Attach and discover before signing in');
+  nav('chat');
+  el('previewTask').click();
+  await wait(() => asking('Sign in to CAT Bridge'), 'Offer account sign-in from the task');
+  choose();
+  await wait(() => asking('Accept AI processing terms') && managedFixture.requests === 0, 'Require the account’s consent before the first AI request');
+  choose();
+  await wait(() => managedFixture.requests === 1 && el('event').textContent.startsWith('Response received'), 'Use managed AI after accepting the terms');
+  el('previewTask').click();
+  await wait(() => managedFixture.requests === 2 && el('event').textContent.startsWith('Response received'), 'Reuse the signed-in account and its consent');
+  nav('setup');
+  if (!el('localAISetup').hidden || el('managedAccount').hidden) throw Error('Managed setup should show sign-in instead of key fields.');
+  el('signOutAccount').click();
+  await wait(() => el('event').textContent === 'Signed out of CAT Bridge.', 'Clear the old account session');
+  nav('chat');
+  el('previewTask').click();
+  await wait(() => asking('Sign in to CAT Bridge'), 'Start a new account session');
+  choose();
+  await wait(() => asking('Accept AI processing terms') && managedFixture.requests === 2,
+    'Keep the previous account’s consent separate from the new account');
+  return 'Managed panel passed: account sign-in, repeat AI requests, clean sign-out, and per-account consent.';
+}

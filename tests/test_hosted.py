@@ -45,6 +45,7 @@ class HostedService(unittest.TestCase):
         self.assertEqual(headers['Access-Control-Allow-Origin'], self.origin)
         self.assertEqual(headers['Cache-Control'], 'no-store')
         self.assertTrue(data['apiConfigured'])
+        self.assertRegex(data['consentId'], r'^[a-f0-9]{32}$')
         self.assertEqual(self.post('/configure-ai')[0], '403 Forbidden')
 
     def test_consecutive_request_limit(self):
@@ -60,7 +61,8 @@ class SignedClaims(unittest.TestCase):
         verifier = hosted.AccountVerifier(issuer, audience, client)
         now = int(time.time())
         base = {'iss': issuer, 'aud': audience, 'azp': client, 'sub': 'user|111', 'iat': now, 'exp': now + 120}
-        with patch.object(verifier.keys, 'get_signing_key_from_jwt', return_value=SimpleNamespace(key=private.public_key())):
+        key = SimpleNamespace(key=private.public_key(), key_type='RSA', key_id='fixture')
+        with patch.object(verifier.keys, 'get_signing_keys', return_value=[key]) as keys:
             def create(**claims):
                 return jwt.encode({**base, **claims}, private, algorithm='RS256', headers={'kid': 'fixture'})
             self.assertEqual(verifier(create()), 'user|111')
@@ -68,6 +70,10 @@ class SignedClaims(unittest.TestCase):
                 self.assertIsNone(verifier(create(**change)))
             invalid = jwt.encode(base, 'not-the-signing-key' * 3, algorithm='HS256', headers={'kid': 'fixture'})
             self.assertIsNone(verifier(invalid))
+            for unknown in ('other', 'another'):
+                token = jwt.encode(base, private, algorithm='RS256', headers={'kid': unknown})
+                self.assertIsNone(verifier(token))
+            keys.assert_called_once()
 
 
 if __name__ == '__main__':

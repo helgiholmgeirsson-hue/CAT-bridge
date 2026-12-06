@@ -58,6 +58,16 @@ try:
         for script in ('references.js','workspace.js','account.js'):
             sources.evaluate((root/'extension'/script).read_text())
         print(sources.evaluate('testWorkspaceSources()'))
+        managed=browser.new_page()
+        managed.goto('http://127.0.0.1:8765/demo')
+        managed.set_content((root/'extension/panel.html').read_text())
+        for script in ('proposal_preview_test.js','workspace_test.js'):
+            managed.evaluate((root/'tests'/script).read_text())
+        managed.evaluate('mockManagedPanel()')
+        for script in ('core.js','phrase.js','phrase-connection.js','references.js','workspace.js',
+                       'account.js','source-panel.js','panel.js'):
+            managed.evaluate((root/'extension'/script).read_text())
+        print(managed.evaluate('testManagedPanel()'))
         browser.close();print('Adapter integration passed: synthetic Chromium DOM, authenticated HTTP backend, filters, QA, navigation, ignore, edits, confirmation, lock/tag rejection. Extension runtime messaging and URL identity mocked.')
 finally:
     proc.terminate();proc.wait(timeout=5)

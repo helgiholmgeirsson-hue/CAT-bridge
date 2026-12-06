@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from collections import deque
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 import server
@@ -51,13 +52,29 @@ class AccountVerifier:
         self.audience = audience
         self.client = client
         self.keys = jwt.PyJWKClient(issuer + '.well-known/jwks.json', timeout=5, lifespan=300)
+        self.cache = {}
+        self.next_refresh = 0
+        self.lock = threading.Lock()
+
+    def signing_key(self, identifier):
+        with self.lock:
+            now = time.monotonic()
+            if now >= self.next_refresh:
+                self.next_refresh = now + 30
+                self.cache = {}
+                keys = self.keys.get_signing_keys()
+                self.cache = {key.key_id: key.key for key in keys if key.key_type == 'RSA'}
+                self.next_refresh = now + 300
+            return self.cache.get(identifier)
 
     def __call__(self, token):
         try:
             header = self.jwt.get_unverified_header(token)
             if header.get('alg') != 'RS256' or not isinstance(header.get('kid'), str) or len(header['kid']) > 128:
                 return None
-            key = self.keys.get_signing_key_from_jwt(token).key
+            key = self.signing_key(header['kid'])
+            if key is None:
+                return None
             claims = self.jwt.decode(token, key, algorithms=['RS256'], issuer=self.issuer, audience=self.audience,
                                      options={'require': ['exp', 'iat', 'sub', 'iss', 'aud']}, leeway=15)
             if (claims.get('azp') or claims.get('client_id')) != self.client or not 1 <= len(claims['sub']) <= 255:
@@ -122,7 +139,8 @@ class ManagedAPI:
             if path in {'/pair', '/test-ai'}:
                 if data != {}:
                     raise ValueError('This check requires an empty request.')
-                result = {'ok': True, 'apiConfigured': True, 'model': server.MODEL} if path == '/pair' else server.check_ai()
+                result = {'ok': True, 'apiConfigured': True, 'model': server.MODEL,
+                          'consentId': sha256(subject.encode('utf-8')).hexdigest()[:32]} if path == '/pair' else server.check_ai()
                 return reply('200 OK', result)
             data = server.valid_request(data)
             if data.get('mode') != 'api':
