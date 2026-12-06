@@ -165,6 +165,8 @@ def verify_setup_provider():
         'mode': 'api',
         'authorized': True,
         'workflow': 'MTPE',
+        'reviewSegments': True,
+        'automatic': True,
         'sourceLang': 'en',
         'targetLang': 'da-DK',
         'segments': [{
@@ -177,8 +179,10 @@ def verify_setup_provider():
         }],
     })
     try:
-        proposal = next(iter(server.ai(request)['proposals']), None)
-        passed = proposal is not None and 'hent' in proposal['target'].casefold()
+        answer = server.ai(request)
+        proposal = next(iter(answer['proposals']), None)
+        assessed = any(item['id'] == '1' and item['decision'] == 'edit' for item in answer.get('reviews', []))
+        passed = assessed and proposal is not None and 'hent' in proposal['target'].casefold()
         result = {'status': 'passed' if passed else 'unexpected_proposal', 'model': server.MODEL}
         if passed:
             result['target'] = proposal['target'][:180]
@@ -212,4 +216,16 @@ def create_app():
         'OIDC_ISSUER', 'OIDC_AUDIENCE', 'OIDC_CLIENT_ID', 'EXTENSION_ORIGINS')]
     if not all((issuer, audience, client, origins, server.KEY)):
         raise ValueError('Configure the managed identity, released extension origin and provider key before starting the service.')
-    return ManagedAPI([origin.strip() for origin in origins.split(',')], AccountVerifier(issuer, audience, client))
+    verifier = AccountVerifier(issuer, audience, client)
+    api = ManagedAPI([origin.strip() for origin in origins.split(',')], verifier)
+    if os.getenv('CATBRIDGE_SETUP_CHECK_AI') == '1':
+        def release_check():
+            try:
+                keys = verifier.keys.get_signing_keys()
+                status = 'passed' if any(key.key_type == 'RSA' for key in keys) else 'no_signing_key'
+            except Exception:
+                status = 'unavailable'
+            print('CAT Bridge managed identity check ' + status, flush=True)
+            verify_setup_provider()
+        threading.Thread(target=release_check, daemon=True).start()
+    return api

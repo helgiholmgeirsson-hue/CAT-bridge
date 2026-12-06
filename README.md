@@ -65,7 +65,7 @@ Build the managed container with `docker build -f backend/Dockerfile .`. Run it 
 
 For initial hosting setup, set `CATBRIDGE_SETUP_MODE=1`. The service returns its setup state at `/health` and rejects project requests until you remove that setting and deploy with the live settings above. Keep `OPENAI_API_KEY` in the hosting provider’s secret environment.
 
-To verify the configured model during setup, deploy once with `CATBRIDGE_SETUP_CHECK_AI=1`. Startup sends one synthetic segment to the provider and logs the result while project requests remain disabled. Remove the check setting when enabling project requests.
+Set `CATBRIDGE_SETUP_CHECK_AI=1` for one deployment to check the configured model with a synthetic post-edit. In serving mode the background check also verifies that the identity provider publishes a signing key. Set the flag to 0 after verification.
 
 For a keyless pilot ZIP, set the public build variables `CATBRIDGE_HOSTED_API`, `CATBRIDGE_OIDC_ISSUER`, `CATBRIDGE_OIDC_AUDIENCE`, and `CATBRIDGE_OIDC_CLIENT_ID`, then run `python scripts/package.py --managed`. This builds just the extension and defaults to the fixed pilot identity.
 

@@ -69,7 +69,7 @@ class HostedService(unittest.TestCase):
 
     def test_setup_provider_check_uses_only_synthetic_text(self):
         with patch.dict('os.environ', {'CATBRIDGE_SETUP_MODE': '1', 'CATBRIDGE_SETUP_CHECK_AI': '1'}, clear=True), \
-            patch.object(server, 'ai', return_value={'proposals': [{'target': 'Din ordre er klar til afhentning.'}]}) as ai, \
+            patch.object(server, 'ai', return_value={'reviews':[{'id':'1','decision':'edit'}], 'proposals': [{'target': 'Din ordre er klar til afhentning.'}]}) as ai, \
             patch('builtins.print') as log:
             self.api = hosted.create_app()
         request, = ai.call_args.args

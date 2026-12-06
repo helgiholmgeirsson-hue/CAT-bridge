@@ -243,6 +243,8 @@ function renderTasks() {
   const task=previewTask();
   $('tasks').hidden=Boolean(question) || discoveryRunning || (!snap?.nativePhrase && !snap?.demo);
   $('question').hidden=!question;
+  $('attach').disabled=busy;
+  $('questionChoices').querySelectorAll('button').forEach(control=>control.disabled=busy);
   $('message').disabled=$('send').disabled=busy || !snap;
   $('clearChat').disabled=busy || Boolean(question);
   $('previewTask').disabled=$('qaTask').disabled=busy;
@@ -280,6 +282,7 @@ function setQuestion(next) {
   text($('questionDetail'),next.detail);
   for (const action of next.actions) actions.append(button(action.label,action.run,action.primary?'primary':undefined));
   actions.append(button(next.cancelLabel||'Cancel',()=>{setQuestion(null);next.onCancel?.();event('Cancelled.');}));
+  actions.querySelectorAll('button').forEach(control=>control.disabled=busy);
   toggle('chat');
   if (next.inputLabel) field.focus();
   else title.focus();

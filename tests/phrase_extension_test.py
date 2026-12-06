@@ -1,8 +1,11 @@
 """Exercise the unpacked extension across a synthetic Phrase shell and editor frame."""
 
+import base64
+import hashlib
 import json
 import os
 import sys
+import shutil
 from pathlib import Path
 from io import BytesIO
 from tempfile import TemporaryDirectory
@@ -134,6 +137,18 @@ def install_fixture_routes(context, capture=False):
     context.route('https://editor.memsource.com/**', serve(EDITOR_URL, editor_html))
 
 
+def install_test_extension(directory):
+    extension = Path(directory) / 'unpacked'
+    shutil.copytree(ROOT / 'extension', extension)
+    path = extension / 'manifest.json'
+    manifest = json.loads(path.read_text())
+    key = (ROOT / 'scripts/pilot-extension-public-key.txt').read_text().strip()
+    manifest['key'] = key
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+    digest = hashlib.sha256(base64.b64decode(key)).hexdigest()[:32]
+    return extension, ''.join(chr(ord('a')+int(digit,16)) for digit in digest)
+
+
 def run_in_chromium(token):
     capture_path = os.getenv('CATBRIDGE_OPERATOR_CAPTURE')
     capture = Path(capture_path) if capture_path else None
@@ -141,7 +156,7 @@ def run_in_chromium(token):
         capture.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright, TemporaryDirectory() as temporary:
         temporary = Path(temporary)
-        extension = ROOT / 'extension'
+        extension, extension_id = install_test_extension(temporary)
 
         executable = os.getenv('CHROMIUM')
         options = ({'executable_path': executable, 'headless': False} if executable
@@ -152,8 +167,6 @@ def run_in_chromium(token):
         )
         try:
             install_fixture_routes(context, capture=bool(capture))
-            worker = context.service_workers[0] if context.service_workers else context.wait_for_event('serviceworker')
-            extension_id = worker.url.split('/')[2]
             panel = context.new_page()
             panel.goto(f'chrome-extension://{extension_id}/panel.html')
             job = context.new_page()

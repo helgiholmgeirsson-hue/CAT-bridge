@@ -166,7 +166,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   const byId = id => document.getElementById(id);
   const cards = () => [...byId('proposals').querySelectorAll('.proposal')];
   const status = () => byId('event').textContent;
-  const asking = title => !byId('question').hidden && byId('questionTitle').textContent === title
+  const asking = title => !byId('question').hidden && !byId('questionChoices').querySelector('button')?.disabled && byId('questionTitle').textContent === title
     && byId('tasks').hidden && !byId('composer').hidden && byId('proposals').hidden;
   function choose(label) {
     const option = [...byId('questionChoices').querySelectorAll('button')].find(item => item.textContent === label);
@@ -180,6 +180,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
     }
     throw Error(label + ' · ' + status());
   }
+  await expect(()=>!byId('attach').disabled, 'Wait for the panel to start');
   byId('attach').click();
   await expect(() => byId('status').textContent === 'Phrase connected' && status() === 'Discovery complete.'
     && byId('toolTray').hidden && backendCalls.length === 0, 'Attach to the hidden tab address and discover locally');
