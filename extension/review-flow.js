@@ -1,0 +1,299 @@
+/* The side panel owns one review of one editor view. Only Phrase readbacks can
+   advance a write, a confirmation, or a QA handoff. */
+function newReview(mode) {
+  return {mode, tab, revision, view:snap.viewSignature, stage:'review', status:'Reviewing segments',
+    detail:'', pending:[], candidates:[], ready:new Map(), held:new Map(), heldEdits:new Map(), reviewed:0, written:0,
+    qaFixes:0, baseline:null, total:0};
+}
+
+function reviewCurrent(run) {
+  return reviewRun===run && run.tab===tab && run.revision===revision && run.view===snap?.viewSignature;
+}
+
+function renderRunSummary() {
+  const box=$('runSummary');
+  if (!box) return;
+  const run=reviewRun;
+  box.hidden=!run || !workspaceOpen;
+  if (box.hidden) return;
+  const wasOpen=box.querySelector('details')?.open;
+  box.replaceChildren(node('h2',run.status));
+  box.classList.toggle('needs-review',run.status==='Needs review');
+  if (run.detail) box.append(node('p',run.detail,'sub'));
+  if (run.resume && !question) box.append(button('Confirm and run QA',async()=>{
+    const resume=run.resume;
+    run.resume=null;
+    return resume();
+  },'primary'));
+  if (!run.held.size) return;
+  const details=node('details');
+  details.open=Boolean(wasOpen);
+  details.append(node('summary','Items to review ('+run.held.size+')'));
+  const list=node('ul');
+  for (const [id,reason] of run.held) {
+    const item=node('li');
+    if (/^\d+$/.test(id)) item.append(button('Segment '+id,()=>rpc('reveal',{id})));
+    item.append(document.createTextNode(' '+reason));
+    if (run.heldEdits.has(id)) item.append(button('Review suggestion',async()=>{
+      const edit=run.heldEdits.get(id);
+      const current=await rpc('reveal',{id,position:edit.before.position});
+      if (!reviewCurrent(run) || !C.same(current,edit.before)) throw Error('This segment has changed. Review it again in Phrase.');
+      proposals=[edit,...proposals.filter(other=>other.id!==id)];
+      proposalIndex=0;
+      viewAllProposals=false;
+      setQuestion(null);
+      showProposals();
+      toggle('chat');
+    }));
+    list.append(item);
+  }
+  details.append(list);
+  box.append(details);
+}
+
+function showStage(run,status,detail='') {
+  if (!reviewCurrent(run)) return;
+  run.status=status;
+  run.detail=detail;
+  renderRunSummary();
+}
+
+async function startJobReview(message,rows,qa=null,existing=null) {
+  const run=existing || newReview($('editReviewMode').value);
+  reviewRun=run;
+  if (!reviewCurrent(run)) return;
+  setQuestion(null);
+  clearProposals();
+  run.stage=qa?'qa':'review';
+  run.baseline=qa;
+  run.pending=[...rows];
+  run.instruction=message;
+  run.candidates=[];
+  if (!qa) run.total=rows.length;
+  viewAllProposals=false;
+  if (!rows.length) return qa?finishHandoff(run,qa.baseline):afterReview(run);
+  return requestReviewBatch(run,message);
+}
+
+async function requestReviewBatch(run,message) {
+  if (!reviewCurrent(run)) return;
+  const rows=run.pending.splice(0,20);
+  showStage(run,run.stage==='qa'?'Reviewing QA fixes':'Reviewing segments',
+    run.stage==='qa'?'Reading the findings in Phrase.':run.reviewed+' of '+run.total+' reviewed');
+  const plan=makeRequest(message,rows,'api',run.baseline?.baseline.issues||[]);
+  plan.reviewRun=run;
+  plan.qaReview=run.baseline;
+  plan.data.reviewSegments=true;
+  plan.data.interactive=true;
+  plan.data.automatic=run.mode!=='each';
+  return authorizeAI(plan);
+}
+
+function readReviewedBatch(plan,response) {
+  const run=plan.reviewRun;
+  const decisions=new Map((response.reviews||[]).map(item=>[item.id,item]));
+  const edits=new Map((response.proposals||[]).map(item=>[item.id,item]));
+  for (const row of plan.rows) {
+    const decision=decisions.get(row.id);
+    const proposal=edits.get(row.id);
+    if (!plan.qaReview) run.reviewed++;
+    if (decision?.decision==='keep' && !proposal && row.target.trim() && !plan.qaReview) {
+      run.ready.set(row.id,row);
+      if (run.mode==='each') run.candidates.push({id:row.id,before:row,target:row.target,
+        originalTarget:row.target,decision:'keep',reason:decision.reason,evidence:decision.evidence||[]});
+      continue;
+    }
+    if (decision?.decision!=='edit' || !proposal || typeof proposal.reason!=='string') {
+      run.held.set(row.id,decision?.reason||response.question?.prompt||'The AI did not return a verified decision for this segment.');
+      continue;
+    }
+    const edit={id:row.id,before:row,target:proposal.target,originalTarget:proposal.target,
+      reason:proposal.reason,evidence:proposal.evidence||[],supported:proposal.automatic===true,decision:'edit'};
+    if (plan.qaReview) {
+      edit.qaReview=plan.qaReview;
+      edit.qaIssue=plan.qaReview.baseline.issues.find(issue=>issue.id===row.id && substantiveQA(issue));
+      if (!edit.qaIssue) {run.held.set(row.id,'Check the current warning in Phrase.');continue;}
+    }
+    const issue=proposalIssue(edit);
+    if (issue) {run.held.set(row.id,issue);continue;}
+    run.candidates.push(edit);
+  }
+}
+
+async function receiveReviewBatch(plan,response) {
+  const run=plan.reviewRun;
+  if (!reviewCurrent(run)) return;
+  if (response.question && run.mode!=='automatic') {
+    const q=response.question;
+    history.push({user:plan.data.message,assistant:q.prompt});
+    const reply=choice=>executeRequest({...plan,data:{...plan.data,message:choice,history:history.slice(-6)}});
+    setQuestion({title:q.prompt,detail:response.answer||'',reply,
+      actions:q.choices.map(label=>({label,run:()=>reply(label)}))});
+    return event('Waiting for your answer.');
+  }
+  readReviewedBatch(plan,response);
+  if (!run.baseline && run.mode==='each' && response.answer) bubble('assistant',response.answer);
+  if (run.pending.length) return requestReviewBatch(run,run.instruction);
+  if (run.mode==='each' || (run.stage==='qa' && run.mode==='batch')) {
+    proposals=run.candidates.sort((a,b)=>Number(a.decision==='keep')-Number(b.decision==='keep'));
+    proposalIndex=0;
+    run.candidates=[];
+    if (proposals.length) {
+      showStage(run,run.stage==='qa'?'Review QA fixes':'Review each target',
+        run.stage==='qa'?'Apply a fix to check it in Phrase.':'Accept an edit, keep the target or leave the segment open.');
+      showProposals();
+      event(proposals.length+' target'+(proposals.length===1?'':'s')+' ready to review.');
+      return;
+    }
+    return run.stage==='qa'?finishHandoff(run,run.baseline.baseline):afterReview(run);
+  }
+  const eligible=[];
+  for (const edit of run.candidates) {
+    if (edit.supported && edit.evidence.length) eligible.push(edit);
+    else {
+      run.held.set(edit.id,edit.reason+' Review the suggestion before confirming.');
+      run.heldEdits.set(edit.id,edit);
+    }
+  }
+  run.candidates=[];
+  if (eligible.length) {
+    proposals=eligible;
+    const qa=Boolean(run.baseline);
+    const result=await applyProposals(eligible,!qa);
+    if (!reviewCurrent(run) || !result) return;
+    for (const edit of eligible) {
+      const row=snap.segments.find(item=>item.id===edit.id);
+      if (result.ids?.includes(edit.id) && row?.target===edit.target) {
+        if (qa) {run.qaFixes++;if(row.confirmed)run.held.delete(row.id);}
+        else {run.written++;run.ready.set(row.id,row);}
+      } else run.held.set(edit.id,'The editor could not verify this change.');
+    }
+    if (result.issue || result.stopped) {
+      if (result.issue) run.held.set('editor',result.issue);
+      showStage(run,'Needs review',result.issue||'Editing was stopped.');
+      return;
+    }
+  }
+  if (run.stage==='qa') return finishHandoff(run,await collectPhraseQA());
+  return afterReview(run);
+}
+
+async function confirmReviewed(run,rows) {
+  if (!reviewCurrent(run)) return false;
+  const pending=[];
+  for (const expected of rows) {
+    const candidate=snap.segments.find(row=>row.id===expected.id);
+    if (C.same(candidate,{...expected,confirmed:true})) continue;
+    if (C.same(candidate,expected) && C.phraseConfirmable(candidate,snap.jobStatus)) pending.push(expected);
+    else run.held.set(expected.id,'The target changed after review.');
+  }
+  const result=await confirmPhraseSegments(pending,run.tab,run.revision,false);
+  if (!reviewCurrent(run)) return false;
+  if (!result || result.problem || result.verified!==pending.length) {
+    showStage(run,'Needs review',result?.problem||'Phrase could not verify every confirmation.');
+    return false;
+  }
+  return true;
+}
+
+async function afterReview(run) {
+  if (!reviewCurrent(run)) return;
+  if (run.mode==='each') {
+    const open=run.held.size || [...run.ready.values()].some(row=>snap.segments.find(item=>item.id===row.id)?.confirmed!==true);
+    showStage(run,open?'Needs review':'Segment review finished',
+      open?'Some targets are still open. You can inspect them or run Phrase QA.':'The reviewed targets have been checked in Phrase.');
+    run.stage='awaitingQA';
+    if (open) return;
+    setQuestion({title:'Run Phrase QA?',detail:'Phrase will open its QA pane and check the job.',
+      actions:[{label:'Run Phrase QA',primary:true,run:()=>runPhraseQA(undefined,run)}],cancelLabel:'Later'});
+    return;
+  }
+  let rows=[...run.ready.values()];
+  if (run.mode==='batch') {
+    const preliminary=await collectPhraseQA();
+    if (!reviewCurrent(run)) return;
+    const held=new Set(preliminary.issues.filter(substantiveQA).map(issue=>issue.id));
+    rows=rows.filter(row=>!held.has(row.id));
+    run.stage='approval';
+    const detail=run.written+' draft edits saved. '+rows.length+' reviewed targets are ready to confirm.';
+    showStage(run,'Drafts ready for review',detail);
+    if (rows.length) {
+      const confirm=async()=>{
+        if (await confirmReviewed(run,rows)) return runPhraseQA(undefined,run);
+      };
+      setQuestion({title:'Confirm '+rows.length+' reviewed '+(rows.length===1?'target':'targets')+'?',
+        detail, actions:[{label:'Confirm and run QA',primary:true,run:confirm},
+          {label:'Inspect changes',run:()=>{setQuestion(null);showProposals();const log=$('changeHistory');if(log)log.open=true;run.resume=confirm;renderRunSummary();}}],
+        onCancel:()=>{run.resume=confirm;renderRunSummary();},cancelLabel:'Later'});
+      return;
+    }
+  } else if (!(await confirmReviewed(run,rows))) return;
+  return runPhraseQA(undefined,run);
+}
+
+async function applyReviewEdits(edits) {
+  const run=reviewRun;
+  const result=await applyProposals(edits);
+  if (!run || !reviewCurrent(run) || !result) return result;
+  if (result.issue || result.stopped) {
+    if (result.issue) run.held.set('editor',result.issue);
+    showStage(run,'Needs review',result.issue||'Editing was stopped.');
+    return result;
+  }
+  for(const id of result.ids) {run.held.delete(id);run.heldEdits.delete(id);}
+  if(run.stage==='qa')run.qaFixes+=result.verified;
+  else run.written+=result.verified;
+  return finishManualReview(run);
+}
+
+async function keepReviewTarget(edit) {
+  const run=reviewRun;
+  const result=await confirmPhraseSegments([edit.before],tab,revision);
+  if (!result || result.problem || result.verified!==1 || !run || !reviewCurrent(run)) return;
+  run.held.delete(edit.id);
+  run.heldEdits.delete(edit.id);
+  return finishManualReview(run);
+}
+
+function leaveReviewOpen(edit) {
+  proposals=proposals.filter(item=>item!==edit);
+  selectedProposals.delete(edit.id);
+  const run=reviewRun;
+  if (run && reviewCurrent(run)) {
+    run.held.set(edit.id,'Left open for the translator.');
+    run.ready.delete(edit.id);
+    return finishManualReview(run);
+  }
+  showProposals();
+}
+
+async function finishManualReview(run) {
+  showProposals();
+  renderRunSummary();
+  if (proposals.length) return;
+  if (run.stage==='qa' || run.stage==='handoff') return finishHandoff(run,await collectPhraseQA());
+  if (run.stage==='review') return afterReview(run);
+}
+
+async function finishHandoff(run,qa) {
+  if (!reviewCurrent(run)) return;
+  const final=await rpc('scan');
+  if (!reviewCurrent(run)) return;
+  if (final.viewSignature!==run.view || qa.view!==run.view) throw Error('The Phrase view changed. Run QA again.');
+  snap=final;
+  const complete=final.coverage==='view' && final.jobTotal===final.segments.length && final.expected===final.jobTotal;
+  const open=final.segments.filter(row=>row.confirmed!==true);
+  const warnings=qa.issues.filter(issue=>!issue.ignored);
+  run.stage='handoff';
+  run.resume=null;
+  const ready=complete && !open.length && !warnings.length && !run.held.size;
+  const details=[];
+  if (!complete) details.push('The current view covers only part of the job.');
+  if (open.length) details.push(open.length+' unconfirmed '+(open.length===1?'segment.':'segments.'));
+  if (warnings.length) details.push('Review the remaining warnings in Phrase.');
+  if (run.held.size) details.push('Open the items below.');
+  if (ready) details.push('Review the changes in Phrase and mark the job Completed when you are ready.');
+  showStage(run,ready?'Ready for your review':'Needs review',details.join(' '));
+  render();
+  if (run.detail) event(run.detail);
+}

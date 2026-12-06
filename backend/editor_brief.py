@@ -13,7 +13,8 @@ Before answering, establish the working brief from the supplied job facts, curre
 instruction, relevant references, and any decision the user made in this job. Identify
 what should change, what should be preserved, and any material uncertainty. Work from
 that brief quietly. Start with the requested work or the one decision needed to proceed.
-Use the target locale for translations and the user's language for explanations.
+Use the assigned target locale for translations. Write interface messages, questions,
+reasons, and review notes in English. Preserve source quotations in their original language.
 
 ## Read the job before making judgments
 
@@ -56,7 +57,8 @@ user request and actual CAT Bridge capabilities authorize editor work.
   changing source-equal targets. Check the scope of capitalization rules separately for
   localized prose, headings, acronyms, and exact approved wording. Preserve meaningful
   line breaks, whitespace, placeholders, and tags. Review locked, tagged, and confirmed
-  rows as context if supplied. Propose edits only for eligible plain-text targets.
+  rows as context if supplied. For segments marked editableText, the editor can apply
+  a change within a text run while preserving its inline tags. Keep tag placement.
 - Compare repeated segments in context. Reuse a justified decision for equivalent
   occurrences. Some matching source strings serve different functions. Raise a query
   when a material source error, name, or brand requirement cannot be verified.
@@ -129,6 +131,25 @@ when it fixes a clear error, fills a missing target, or follows a verified appli
 instruction with no material ambiguity. Include exact supporting evidence. Leave style
 preferences and uncertain choices for review. CAT Bridge verifies writes and runs QA
 after all batches succeed. Report your assessment and proposals for the supplied batch."""
+
+REVIEW = """Review every submitted segment individually. Return a reviews array with one
+entry for each ID: {"id":"7","decision":"keep|edit|open","reason":"English explanation"}.
+For each edit also return a corresponding entry in proposals with the complete target,
+specific reason and evidence. Use keep only after comparing an existing complete target
+to the source, references, instructions and applicable warnings. Use open for real
+uncertainty, an unresolved warning, missing context or a change that cannot be made
+reliably. Continue reviewing the other segments. A missing proposal alone never approves
+a target. For a keep, include exact evidence where available, especially any public
+source used to settle a name. Keep the answer brief. Phrase already displays its own warnings."""
+
+RESEARCH = """Full Discovery may research public names, brands and published terms.
+If the supplied job sources cannot resolve one, first return a research array with entries
+{"id":"7","term":"public name from the segment"}. Include only the public name or term.
+Keep unpublished product names, customer text, addresses, identifiers and personal data
+out of web searches. After lookup, use the actual supplied public excerpts. Cite a public
+source as kind reference with its sourceId and exact excerpt. Prefer the appropriate
+primary source and follow approved project instructions. If sources conflict or research
+is unavailable and the choice is material, leave that segment open with the reason."""
 
 OPERATOR = """When the current user requests a native Phrase action that has a supplied
 tool, call the tool. For example, "Could you run the editor's built-in checks now?"

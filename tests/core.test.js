@@ -102,3 +102,16 @@ async function testConnection(){
   console.log('Phrase connection tests passed, including a hidden tab address and ambiguous frames.');
 }
 testConnection().catch(error=>{console.error(error);process.exitCode=1;});
+
+const inlineTag = {id:'1',kind:'opening',token:'1',offset:6};
+const taggedRow = {...base, readOnly:false, source:'Label text', target:'Intro text',
+  tagged:true, sourceTags:[inlineTag], targetTags:[inlineTag]};
+assert(C.phraseDraftable(taggedRow,'Accepted'));
+assert.equal(C.expectedTarget(taggedRow,'Introduction text').targetTags[0].offset,13);
+assert.equal(C.expectedTarget(taggedRow,'Intro text.').targetTags[0].offset,6);
+assert.throws(()=>C.expectedTarget(taggedRow,'Other content'),/crosses an inline tag/);
+assert.throws(()=>C.expectedTarget(taggedRow,'Intro Atext'),/crosses an inline tag/);
+assert(C.protectedText({...taggedRow,targetTags:[]}));
+assert(!C.same(taggedRow,{...taggedRow,targetTags:[{...inlineTag,offset:7}]}));
+assert.deepEqual(C.changeRange('A😀Z','A🙂Z'),{start:1,end:3,insert:'🙂'});
+assert.deepEqual(C.changeRange(' a\u00a0b ',' a\u00a0c '),{start:3,end:4,insert:'c'});

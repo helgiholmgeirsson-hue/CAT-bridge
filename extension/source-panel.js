@@ -243,7 +243,7 @@
         $('referenceDraftText').value = '';
         issues = [];
         const grants = W.grants();
-        const links = [...seeds];
+        const links = [...seeds,...(job.editorLinks||[])];
         if (grants.includes('mail')) {
           update('Looking for the assignment email…');
           try {
@@ -334,7 +334,8 @@
       render();
       event('Google sources disconnected.');
     });
-    return {render, reset, stop, full, setMode, mode: () => mode,
+    return {render, reset, stop, full, setMode, defaultMode, sourceUrl:id=>sources.get(id)?.url,
+      setDefault:value=>{if(modes.includes(value))localStorage.setItem(modeKey,value);}, mode: () => mode,
       evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows),
       referenceStatus: () => mode === 'basic' ? null : {
         state: active ? 'running' : searchState, sourcesRead: sources.size, issueCount: issues.length,

@@ -13,6 +13,10 @@
     <section id="startTerms" aria-labelledby="startTermsHeading" hidden>
       <h2 id="startTermsHeading" tabindex="-1">Accept AI processing terms</h2>
       <p id="startTermsDetail"></p>
+      <label for="startDiscovery">Default Discovery</label>
+      <select id="startDiscovery"><option value="basic">Basic · Editor resources</option><option value="enhanced">Enhanced · Add files and links</option><option value="full">Full · Find references automatically</option></select>
+      <p class="sub" id="startScopeHelp"></p>
+      <div id="startSourceAccess" class="toolbar" hidden><button id="startMail">Connect Gmail</button><button id="startDrive">Connect Drive</button></div>
       <div class="start-actions"><button id="acceptStartTerms" class="primary">Accept and continue</button></div>
     </section>
     <button id="continueBasic" class="quiet">Use Basic Discovery without AI</button>
@@ -89,6 +93,9 @@
 </div>
 <div class="tab" id="qa" hidden><div class="toolbar"><button id="runQA" class="primary">Run QA</button><button id="readQA">Read QA list</button><button id="moreQA" hidden>Show more</button></div><p class="sub" id="qaStatus">No QA results loaded.</p><div id="issues"></div></div>
 <div class="tab" id="setup" hidden>
+  <h2>Working mode</h2>
+  <label for="workflowDefault">Default for new jobs</label>
+  <select id="workflowDefault"><option value="">Ask after Discovery</option><option value="each">One at a time</option><option value="batch">Semi-automatic</option><option value="automatic">Fully automatic</option></select>
   <h2>Discovery</h2>
   <label for="discoveryDefault">Default for new jobs</label>
   <select id="discoveryDefault"><option value="basic">Basic</option><option value="enhanced">Enhanced</option><option value="full">Full</option></select>
@@ -120,24 +127,31 @@
   </section>
   <div class="toolbar"><span id="aiTermsState" class="sub"></span><button id="revokeAiTerms" hidden>Revoke AI permission</button></div>
   <label class="check"><input type="checkbox" id="includeCat"> Include mapped CAT pane text in API requests</label>
-  <hr>
+  <details class="discovery-help"><summary>Advanced editor tools</summary>
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
-  <p class="sub">Version 0.7.1</p>
+  </details>
+  <p class="sub">Version 0.8.0</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
   <div class="conversation">
     <section id="tasks" aria-labelledby="taskHeading" hidden>
       <h2 id="taskHeading">What would you like to do?</h2>
+      <div id="modeChoices" class="mode-choices" hidden>
+        <button data-mode="each"><strong>One at a time</strong><span>Review each target and confirm it in Phrase.</span></button>
+        <button data-mode="batch"><strong>Semi-automatic</strong><span>Write drafts, confirm together and review QA fixes.</span></button>
+        <button data-mode="automatic"><strong>Fully automatic</strong><span>Apply supported edits, confirm targets and verify QA.</span></button>
+      </div>
       <div class="toolbar"><button id="previewTask" class="primary" hidden></button><button id="qaTask"></button></div>
-      <details id="editOptions" hidden><summary>Edit review options</summary>
+      <details id="editOptions" hidden><summary>Working mode</summary>
         <label for="editReviewMode" class="visually-hidden">Edit review</label>
-        <select id="editReviewMode"><option value="each">Review one suggestion at a time</option><option value="batch">Review suggestions as a batch</option><option value="automatic">Apply supported fixes and run QA</option></select>
+        <select id="editReviewMode"><option value="each">One at a time</option><option value="batch">Semi-automatic</option><option value="automatic">Fully automatic</option></select>
         <p id="editReviewHint" class="sub" hidden>Uses selected segments or the current Phrase view.</p>
       </details>
     </section>
     <div id="messages" aria-live="polite"></div>
+    <section id="runSummary" class="segcard" aria-live="polite" hidden></section>
     <section id="question" class="segcard" aria-labelledby="questionTitle" hidden>
       <h2 id="questionTitle" tabindex="-1"></h2>
       <p id="questionDetail" class="sub"></p>
@@ -152,4 +166,4 @@
     <div class="toolbar"><button id="clearChat" class="quiet">Clear chat</button><button id="send" class="primary">Send</button></div>
   </div>
 </section>
-</main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="panel.js"></script></body></html>
+</main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>

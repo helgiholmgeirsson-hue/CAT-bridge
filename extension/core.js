@@ -1,17 +1,47 @@
 /* No browser or network authority here. Shared, testable validation. */
 (function(root){
   const fields=['row','id','source','target','locked','unlocked','confirmed','unconfirmed','workflow','job','sourceLang','targetLang','sourceFilter','targetFilter','clearFilter','runQA','qaIssue','qaId','qaIgnore','qaMore','qaDone','confirm','editor','cat','next','first','filterUnconfirmed'];
-  function same(a,b){return a&&b&&a.id===b.id&&a.source===b.source&&a.target===b.target&&a.locked===b.locked&&a.confirmed===b.confirmed&&a.tagged===b.tagged;}
+  function same(a,b){return Boolean(a&&b&&a.id===b.id&&a.source===b.source&&a.target===b.target&&a.locked===b.locked&&a.confirmed===b.confirmed&&a.tagged===b.tagged&&a.position===b.position&&a.readOnly===b.readOnly&&JSON.stringify(a.sourceTags)===JSON.stringify(b.sourceTags)&&JSON.stringify(a.targetTags)===JSON.stringify(b.targetTags));}
   function hasTags(t){return /<\/?[a-z][^>]*>|\{\d+[^}]*\}|\{[^}]+\}|\[\[.+?\]\]|%\d*\$?[sdif]|%[A-Z_]+%|\$\{[^}]+\}/i.test(t||'');}
   function validateReplacement(text) {
     if (typeof text !== 'string' || !text.trim() || text.length > 20000) throw Error('Invalid replacement.');
     if (hasTags(text) || /<\d+\}/.test(text)) throw Error('Replacement contains an inline tag or placeholder.');
   }
+  function changeRange(original, target) {
+    const oldChars = Array.from(original), newChars = Array.from(target);
+    let left = 0, right = 0;
+    while (left < oldChars.length && left < newChars.length && oldChars[left] === newChars[left]) left++;
+    while (right < oldChars.length - left && right < newChars.length - left
+      && oldChars[oldChars.length - 1 - right] === newChars[newChars.length - 1 - right]) right++;
+    const start = oldChars.slice(0, left).join('').length;
+    return {start, end: original.length - oldChars.slice(oldChars.length - right).join('').length,
+      insert: newChars.slice(left, newChars.length - right).join('')};
+  }
+  function protectedText(row) {
+    if (!row.tagged) return hasTags(row.source) || hasTags(row.target);
+    const source = row.sourceTags, target = row.targetTags;
+    if (!Array.isArray(source) || !Array.isArray(target) || !source.length || source.length !== target.length
+      || hasTags(row.source) || hasTags(row.target)) return true;
+    const identity = tag => JSON.stringify([tag.id, tag.kind, tag.token]);
+    return source.some((tag, i) => !tag.id || tag.kind === 'unknown' || identity(tag) !== identity(target[i]));
+  }
+  function expectedTarget(row, target) {
+    if (protectedText(row)) throw Error('Review the inline tags or placeholders in Phrase.');
+    const change = changeRange(row.target, target);
+    if (!row.targetTags?.length || row.target === target) return {...row, target};
+    const delta = target.length - row.target.length;
+    const targetTags = row.targetTags.map(tag => {
+      if (tag.offset > change.start && tag.offset < change.end ||
+        change.start === change.end && tag.offset === change.start) throw Error('This change crosses an inline tag. Review it in Phrase.');
+      return {...tag, offset: tag.offset >= change.end ? tag.offset + delta : tag.offset};
+    });
+    return {...row, target, targetTags};
+  }
   function checkUpdate(before, now, text) {
     if (!same(before, now)) throw Error('Segment changed or no longer available. Refresh before editing.');
     if (now.locked !== false || now.confirmed !== false) throw Error('Choose an unlocked, unconfirmed segment.');
-    if (now.tagged || hasTags(now.source) || hasTags(now.target)) throw Error('Edit tagged or placeholder content in the CAT editor.');
     validateReplacement(text);
+    expectedTarget(now, text);
     if (!now.source.trim()) throw Error('Empty source.');
     return true;
   }
@@ -20,7 +50,7 @@
       && row.confirmed === false;
   }
   function phraseDraftable(row, jobStatus) {
-    return phraseEditable(row, jobStatus) && row.tagged === false && Boolean(row.source.trim());
+    return phraseEditable(row, jobStatus) && !protectedText(row) && Boolean(row.source.trim());
   }
   function phraseConfirmable(row, jobStatus) {
     return phraseEditable(row, jobStatus) && Boolean(row.target.trim() || row.targetTags?.length);
@@ -28,5 +58,5 @@
   function checkConfirm(now){if(!now||now.locked!==false||now.confirmed!==false||!now.target.trim()||now.tagged||hasTags(now.source)||hasTags(now.target))throw Error('Segment is locked, confirmed, empty, tagged, or status is unknown.');}
   function workflow(t){if(/\b(mtpe|mt post[- ]?edit(?:ing)?|machine translation post[- ]?editing|post[- ]?editing)\b/i.test(t))return 'MTPE';if(/\b(revision|review|proofreading)\b/i.test(t))return 'Revision';if(/\btranslation\b/i.test(t))return 'Translation';return 'Unknown';}
   function allowedURL(s){try{const u=new URL(s);return (u.protocol==='https:'&&/(^|\.)(phrase\.com|memsource\.com)$/i.test(u.hostname))||(u.origin==='http://127.0.0.1:8765'&&u.pathname==='/demo');}catch{return false;}}
-  const api={fields,same,hasTags,validateReplacement,checkUpdate,phraseDraftable,phraseConfirmable,checkConfirm,workflow,allowedURL}; if(typeof module!=='undefined')module.exports=api;else root.CATCore=api;
+  const api={fields,same,hasTags,changeRange,expectedTarget,protectedText,validateReplacement,checkUpdate,phraseDraftable,phraseConfirmable,checkConfirm,workflow,allowedURL}; if(typeof module!=='undefined')module.exports=api;else root.CATCore=api;
 })(globalThis);

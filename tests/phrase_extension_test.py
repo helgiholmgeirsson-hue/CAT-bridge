@@ -85,6 +85,11 @@ def fixture_openai(request, timeout):
     body = json.loads(request.data)
     value = fixture_model(body['input'], body.get('tools', []))
     if value.get('type') != 'function_call':
+        submitted=json.loads(body['input'][1]['content'])['data']['segments']
+        edits={p['id'] for p in value.get('proposals', [])}
+        value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'open',
+                           'reason':'Verified fixture correction.' if row['id'] in edits else 'Requires a translator decision.'}
+                          for row in submitted]
         value = {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(value)}]}
     return BytesIO(json.dumps({'status': 'completed', 'output': [value]}).encode())
 
@@ -222,7 +227,7 @@ def run_in_chromium(token):
             expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1 written targets.')
             assert first.locator('.twe_target .te_text_container').text_content() == EDITED_TARGET
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
-            panel_click(panel.locator('#changeHistory summary'))
+            panel_click(panel.locator('#changeHistory > summary'))
             panel_click(panel.get_by_role('button', name='Restore original', exact=True))
             expect(panel.locator('#event')).to_have_text('Restored the original target and confirmation state for #1.')
             assert first.locator('.twe_target .te_text_container').text_content() == ORIGINAL_TARGET
@@ -262,8 +267,8 @@ def run_in_chromium(token):
             panel_click(panel.locator('#qaTask'))
             expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET)
             panel_click(panel.locator('#applySuggestion'))
-            expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1 written targets.')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review')
             expect(editor.locator('#qa-results-table .seq-no', has_text='7')).to_have_count(0)
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
 
@@ -281,7 +286,7 @@ def run_in_chromium(token):
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#confirmed')).to_have_text('3')
-            panel_click(panel.locator('#changeHistory summary'))
+            panel_click(panel.locator('#changeHistory > summary'))
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
                         .get_by_role('button', name='Restore original'))

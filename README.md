@@ -1,6 +1,10 @@
-# CAT Bridge 0.7.0
+# CAT Bridge 0.8.0
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
+
+## Install the managed extension
+
+Extract the managed ZIP to a folder you can keep. Open Chrome’s Extensions page, enable Developer mode, select **Load unpacked** and choose the folder containing `manifest.json`. To upgrade an existing managed installation, replace the files in its folder and click **Reload** on CAT Bridge. Reload an open Phrase editor after installing or upgrading. The managed package connects to the hosted service and signs you in through the panel.
 
 ## Start a job
 
@@ -24,19 +28,23 @@ Choose the suggested translation, MTPE or revision task above the conversation, 
 
 The [startup brief](backend/editor_brief.py) accompanies each AI request. It explains the assigned linguist’s role, how to use the job’s references, what counts as a justified edit, and how to report Phrase actions. Each request also includes the applicable job evidence and separate coverage for the editor scan and reference search. Expand **Why** to see each proposal’s reason and verified excerpts with their source and line where available.
 
-- **Review one suggestion at a time** shows editable proposals with **Apply & confirm** and **Skip**. Use **More → Apply as draft** to keep a target unconfirmed. Use **View all** to review a batch.
-- **Review suggestions as a batch** starts in the batch view. Apply selected changes or the whole proposed batch.
-- **Apply supported fixes and run QA** is an opt-in mode for the attached job. It works through eligible rows in batches, pauses on questions or unsupported suggestions, verifies applied text, and runs native QA at the end.
+| Working mode | What happens in Phrase |
+| --- | --- |
+| **One at a time** | Examine one editable target and expand **Why** to see its reasoning. Use **Apply & confirm**, **Keep & confirm** or **Leave open**. **View all** is available for comparing suggestions. When the review is complete, choose whether to start native QA. |
+| **Semi-automatic** | CAT Bridge writes supported changes as drafts and checks for warnings. One approval confirms the reviewed, eligible targets, including correct existing translations. It then runs Phrase QA and presents fixes for approval. |
+| **Fully automatic** | CAT Bridge applies supported corrections, confirms reviewed targets and checks native QA. Uncertain decisions and editor conflicts go to **Needs review**. |
 
-**Apply & confirm** saves the original locally, verifies the written target, then confirms the segment. **Change history → Restore original** restores the target and its recorded confirmation state. If the live target has since changed, review the current text against the original before restoring it. Use **Clear history** in the same panel to remove the saved copies for the job. For a draft, **Confirm selected** and **Confirm applied edits** are still available.
+Choose a working mode after Discovery or save a default in Settings. A review only accepts existing targets that have an explicit assessment. In Full Discovery the assistant can check a short public name or term and cite a retrieved passage in **Why**. Unresolved research stays open.
 
-**Run Phrase QA** uses the warnings pane inside Phrase. CAT Bridge reads the findings, loads additional results when available, and prepares eligible target fixes. After applying QA fixes, it reruns Phrase QA and verifies the result before confirming the affected targets. It leaves unresolved or newly flagged work for review in Phrase. Locked, read-only, tagged, and already confirmed rows stay available as Discovery context.
+**Apply & confirm** saves the original locally, verifies the written target, then confirms the segment. **Change history → Restore original** restores the target and its recorded confirmation state, including observed repetitions that Phrase changed along with it. If the live target has since changed, review the current text against the original before restoring it. Use **Clear history** in the same panel to remove the saved copies for the job. For a draft, **Confirm selected** and **Confirm applied edits** are still available.
+
+**Run Phrase QA** uses the warnings pane inside Phrase. CAT Bridge reads the findings, loads additional results when available, and prepares eligible target fixes. After applying QA fixes, it reruns Phrase QA and verifies the result before confirming the affected targets. It leaves unresolved or newly flagged work for review in Phrase. After a verified fix, the affected segment is confirmed and the final check reads the editor again. QA can correct already confirmed targets. Edits to text beside known inline tags are available when the exact bounded change preserves the tags. Locked, read-only and incompatible rows remain available as Discovery context. **Ready for your review** requires full coverage of the job, confirmed targets and no unresolved findings.
 
 Chat can reveal a named segment, run native Phrase QA, or open the confirmation review for selected, applied, or numbered segments. For example, ask “Could you confirm the targets we just applied?” CAT Bridge shows the intended segments and reports the count Phrase verifies. Review and automatic editing use the existing controls.
 
 ## Local test bundle
 
-Unzip `CAT_Bridge_v0.7.0.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
+Unzip `CAT_Bridge_v0.8.0.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
 
 Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Settings** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Settings for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
 

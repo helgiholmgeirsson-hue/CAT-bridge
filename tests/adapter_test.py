@@ -48,7 +48,7 @@ try:
         preview.evaluate((root/'tests/proposal_preview_test.js').read_text())
         preview.evaluate("globalThis.previewFixture=mockProposalWorkflow()")
         for script in ('config.js','core.js','phrase.js','phrase-connection.js','references.js','workspace.js',
-                       'account.js','source-panel.js','panel.js'):
+                       'account.js','source-panel.js','review-flow.js','panel.js'):
             preview.evaluate((root/'extension'/script).read_text())
         print(preview.evaluate("testProposalPreview(previewFixture)"))
         sources=browser.new_page()
@@ -67,7 +67,7 @@ try:
             managed.evaluate((root/'tests'/script).read_text())
         managed.evaluate('mockManagedPanel()')
         for script in ('core.js','phrase.js','phrase-connection.js','references.js','workspace.js',
-                       'account.js','source-panel.js','panel.js'):
+                       'account.js','source-panel.js','review-flow.js','panel.js'):
             managed.evaluate((root/'extension'/script).read_text())
         print(managed.evaluate('testManagedPanel()'))
         browser.close();print('Adapter integration passed: synthetic Chromium DOM, authenticated HTTP backend, filters, QA, navigation, ignore, edits, confirmation, lock/tag rejection. Extension runtime messaging and URL identity mocked.')

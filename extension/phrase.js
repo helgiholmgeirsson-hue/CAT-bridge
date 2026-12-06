@@ -232,10 +232,85 @@
     }));
   }
 
-  function hasTargetSelection(editor, expected) {
-    if (expected === '') return true;
-    const marks = [...editor.querySelectorAll('.te_highlight_selection')];
-    return marks.length > 0 && marks.map(mark => readText(mark).text).join('') === expected;
+  // Map Phrase's text runs and line breaks to the same UTF-16 offsets as readText.
+  function textRuns(editor) {
+    let offset = 0;
+    const runs = [];
+    function visit(node) {
+      if (node.nodeType === 1 && node.matches('.te_tag,[data-tag-id],[data-tag-content],img,svg,[contenteditable="false"],.tag')) return;
+      if (node.nodeType === 3 || node.nodeName === 'BR') {
+        const size = node.nodeType === 3 ? node.length : 1;
+        if (size) runs.push({node, start: offset, end: offset + size});
+        offset += size;
+      } else node.childNodes.forEach(visit);
+    }
+    editor.childNodes.forEach(visit);
+    return runs;
+  }
+
+  function selectionMatches(editor, input, original, edit) {
+    if (!original.length) return !readText(editor).text.length;
+    if (input.matches('input,textarea') && input.value === original
+      && input.selectionStart === edit.start && input.selectionEnd === edit.end) return true;
+    const doc = editor.ownerDocument;
+    const selection = doc.getSelection();
+    if (input.isContentEditable && selection?.rangeCount === 1 && !selection.isCollapsed) {
+      const range = selection.getRangeAt(0);
+      if (editor.contains(range.startContainer) && editor.contains(range.endContainer)) {
+        const prefix = doc.createRange();
+        prefix.selectNodeContents(editor);
+        prefix.setEnd(range.startContainer, range.startOffset);
+        if (readText(prefix.cloneContents()).text.length === edit.start
+          && readText(range.cloneContents()).text === original.slice(edit.start, edit.end)) return true;
+      }
+    }
+    const marked = textRuns(editor).filter(run => (run.node.parentElement?.closest('.te_highlight_selection') ||
+      run.node.nodeType === 1 && run.node.matches('.te_highlight_selection')));
+    return Boolean(marked.length && marked[0].start === edit.start && marked.at(-1).end === edit.end
+      && marked.every((run, i) => !i || marked[i-1].end === run.start));
+  }
+
+  function editRange(editor, start, end) {
+    const runs = textRuns(editor);
+    const first = runs.find(run => run.start <= start && start < run.end);
+    const last = runs.find(run => run.start < end && end <= run.end);
+    if (!first || !last || first.node.nodeType !== 3 || last.node.nodeType !== 3) return null;
+    const range = editor.ownerDocument.createRange();
+    range.setStart(first.node, start-first.start);
+    range.setEnd(last.node, end-last.start);
+    return range;
+  }
+
+  function selectEdit(editor, input, original, edit) {
+    if (input.matches('input,textarea') && input.value === original) {
+      input.setSelectionRange(edit.start, edit.end);
+      return;
+    }
+    const range = editRange(editor, edit.start, edit.end);
+    if (!range) return;
+    const doc = editor.ownerDocument;
+    if (editor.isContentEditable && (input === editor || editor.contains(input))) {
+      const selection = doc.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return;
+    }
+    const ends = [true, false].map(start => {
+      const caret = range.cloneRange();
+      caret.collapse(start);
+      const rect = caret.getBoundingClientRect();
+      if (!rect.height) return null;
+      const x = rect.left + (start ? 0.1 : -0.1), y = (rect.top + rect.bottom) / 2;
+      const hit = doc.elementFromPoint(x, y);
+      return hit && editor.contains(hit) ? {hit, x, y} : null;
+    });
+    if (ends.some(point => !point)) return;
+    const mouse = (type, point, buttons) => point.hit.dispatchEvent(new doc.defaultView.MouseEvent(type, {
+      view:doc.defaultView, clientX:point.x, clientY:point.y, button:0, buttons, bubbles:true, cancelable:true, composed:true,
+    }));
+    mouse('mousedown', ends[0], 1);
+    mouse('mousemove', ends[1], 1);
+    mouse('mouseup', ends[1], 0);
   }
 
   function pasteTarget(input, text) {
@@ -545,7 +620,7 @@
       }
       if (!Core.phraseDraftable(before, currentView(doc).jobStatus)) throw Error('This Phrase row is outside the editable scope.');
 
-      const after = {...before, target: replacement};
+      const after = Core.expectedTarget(before, replacement);
       const requireOriginal = row => {
         if (!sameRow(before, row)) throw Error('The Phrase target or segment state changed after the preview.');
       };
@@ -558,8 +633,10 @@
         return {...entry, editor: entry.element.querySelector('.twe_target .te_text_container')};
       };
       const activeInput = entry => {
-        const input = entry.element.querySelector('.twe_target input.twe-main-input');
-        return input && input === doc.activeElement && !input.disabled && !input.readOnly ? input : null;
+        const input = doc.activeElement;
+        const target = entry.element.querySelector('.twe_target');
+        return input && target.contains(input) && (input.matches('input.twe-main-input,textarea') || input.isContentEditable)
+          && !input.disabled && !input.readOnly ? input : null;
       };
       function requireRunning() {
         if (cancelled) throw Error('Stopped before applying this target.');
@@ -584,29 +661,53 @@
         });
         if (!input) throw Error('Phrase did not focus the expected target input.');
 
-        if (before.target !== '') selectTarget(input);
-        const selected = await waitFor(() => {
+        let edit = Core.changeRange(before.target, replacement);
+        // A custom editor exposes highlighted characters, but may hide its caret.
+        // Include one neighbouring character so insertions can be verified as well.
+        if (edit.start === edit.end && before.target.length) {
+          const right = Array.from(before.target.slice(edit.end))[0];
+          const left = Array.from(before.target.slice(0, edit.start)).pop();
+          if (right && !before.targetTags?.some(tag => tag.offset === edit.end)) {
+            edit = {...edit, end:edit.end + right.length, insert:edit.insert + right};
+          } else if (left) edit = {...edit, start:edit.start-left.length, insert:left+edit.insert};
+        }
+        const checkSelection = () => {
           requireRunning();
           entry = readEntry();
           requireOriginal(entry.row);
           if (activeInput(entry) !== input) throw Error('Phrase moved focus away from the intended target.');
-          return hasTargetSelection(entry.editor, before.target);
-        });
+          return selectionMatches(entry.editor, input, before.target, edit);
+        };
+        if (before.target.length) selectEdit(entry.editor, input, before.target, edit);
+        let selected = await waitFor(checkSelection, 180);
+        if (!selected && !before.targetTags?.length) {
+          edit = {start:0, end:before.target.length, insert:replacement};
+          selectTarget(input);
+          selected = await waitFor(checkSelection, 450);
+          if (!selected) {
+            selectEdit(entry.editor, input, before.target, edit);
+            selected = await waitFor(checkSelection);
+          }
+        }
         if (!selected) throw Error('Phrase did not select the complete original target.');
         entry = readEntry();
         requireOriginal(entry.row);
-        if (activeInput(entry) !== input || !hasTargetSelection(entry.editor, before.target)) {
+        if (activeInput(entry) !== input || !selectionMatches(entry.editor, input, before.target, edit)) {
           throw Error('The Phrase target selection changed before the edit.');
         }
         requireRunning();
 
         dispatched = true;
-        if (restoring && !replacement.length) {
+        if (input.isContentEditable || before.target.length && input.value === before.target) {
+          if (!doc.execCommand(edit.insert ? 'insertText' : 'delete', false, edit.insert)) {
+            throw Error('The active editor refused the verified text change.');
+          }
+        } else if (!edit.insert.length) {
           input.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', {
             key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8,
             bubbles: true, cancelable: true, composed: true,
           }));
-        } else pasteTarget(input, replacement);
+        } else pasteTarget(input, edit.insert);
         const updated = await waitFor(() => {
           const current = readEntry().row;
           if (sameRow(after, current)) return current;

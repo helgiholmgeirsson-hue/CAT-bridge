@@ -147,7 +147,9 @@ function mockManagedPanel() {
     if (url.pathname === '/pair') return new Response(JSON.stringify({ok:true, apiConfigured:true, consentId: consentIds[calls.logins - 1]}));
     if (url.pathname === '/chat') {
       calls.requests++;
-      return new Response(JSON.stringify({answer: 'Reviewed fixture segments.', proposals: []}));
+      const request=JSON.parse(options.body);
+      return new Response(JSON.stringify({answer:'Reviewed fixture segments.',proposals:[],
+        reviews:request.segments.map(row=>({id:row.id,decision:'keep',reason:'The current target matches the source.'}))}));
     }
     throw Error('Unexpected managed route.');
   };
@@ -189,10 +191,10 @@ async function testManagedPanel() {
   }
   if (!el('localAISetup').hidden || el('managedAccount').hidden) throw Error('Managed Settings should omit local key fields.');
 
+  el('modeChoices').querySelector('[data-mode="each"]').click();
+  await wait(() => managedFixture.requests === 1 && !!el('proposalTarget1') && !el('previewTask').disabled, 'Use managed AI after accepting the terms');
   el('previewTask').click();
-  await wait(() => managedFixture.requests === 1 && el('event').textContent.startsWith('Response received'), 'Use managed AI after accepting the terms');
-  el('previewTask').click();
-  await wait(() => managedFixture.requests === 2 && el('event').textContent.startsWith('Response received'), 'Reuse the signed-in account and its consent');
+  await wait(() => managedFixture.requests === 2 && !!el('proposalTarget1') && !el('previewTask').disabled, 'Reuse the signed-in account and its consent');
   managedFixture.activateWebsite();
   await wait(() => !el('send').disabled, 'Keep the previous job while visiting a website');
   if (scans() !== 1 || !el('messages').textContent.includes('Reviewed fixture segments.')) {

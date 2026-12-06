@@ -78,4 +78,17 @@ nav button { padding: 8px 4px; }
 .composer { flex: none; margin: 0; padding: 8px 12px 4px; background: white; border-top: 1px solid var(--line); }
 .composer textarea { display: block; min-height: 40px; max-height: 24dvh; }
 .composer .toolbar { justify-content: space-between; margin: 4px 0 0; }
+.mode-choices { display: grid; gap: .45rem; margin: .5rem 0; }
+.mode-choices button { width: 100%; text-align: left; padding: 9px 12px; }
+.mode-choices strong, .mode-choices span { display: block; }
+.mode-choices span { color: var(--muted); font-weight: normal; margin-top: 2px; }
+.mode-choices button:hover, .mode-choices button:focus-visible { background: #e8f4ef; }
+#runSummary { border-left: 3px solid #207058; }
+#runSummary.needs-review { border-left-color: #966120; }
+#runSummary h2, #runSummary p { margin: 4px 0 8px; }
+#runSummary li { margin: 4px 0; overflow-wrap: anywhere; }
+.evidence-link { color: #11604a; font-weight: 600; }
+#startScopeHelp { min-height: 2.6em; }
+:root { --blue: #11604a; --muted: #526760; --paper: #f2f6f3; --line: #cddbd4; }
+.brand .logo, button.primary { background: #11604a; color: white; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

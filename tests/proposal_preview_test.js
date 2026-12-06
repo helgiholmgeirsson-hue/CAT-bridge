@@ -65,7 +65,7 @@ function mockProposalWorkflow() {
         || request.qaWarnings.length !== 1 || request.qaWarnings[0].message !== qaResults.issues[0].message) {
         throw Error('Only send QA warnings for the eligible submitted segment');
       }
-      return {ok:true, json:async()=>({answer:'One QA fix.', proposals:[{
+      return {ok:true, json:async()=>({answer:'One QA fix.',reviews:[{id:'2',decision:'edit',reason:'Adjust wording.'}],proposals:[{
         id:'2', target:'QA correction', reason:'Sample QA warning',
       }]})};
     }
@@ -82,7 +82,7 @@ function mockProposalWorkflow() {
     };
     if (chatRequests.length !== 3 || request.message !== 'Neutral') throw Error('Unexpected follow-up');
     return {
-      ok: true, json: async () => ({answer: 'Four wording corrections.', proposals: rows.map(row => ({
+      ok: true, json: async () => ({answer: 'Four wording corrections.', reviews:rows.map(row=>({id:row.id,decision:'edit',reason:'Adjust wording.'})),proposals: rows.map(row => ({
         id: row.id, target: 'Proposed ' + row.position, reason: 'Reason for segment ' + row.id,
         evidence: row.id==='1'?[{kind:'reference',excerpt:'Use consistent terminology.',line:2}]:[],
       }))}),
@@ -114,6 +114,8 @@ function mockProposalWorkflow() {
           coverage: 'mounted', segments: rows.map(row => ({...row})),
         };
         if (message.op === 'snapshot') return {ok: true, value: snapshot};
+        if (message.op === 'scan') return {ok:true,value:{...snapshot,coverage:'view'}};
+        if (message.op === 'reveal') return {ok:true,value:{...rows.find(row=>row.id===message.id)}};
         if (message.op === 'discover') return {ok: true, value: {
           snapshot: {...snapshot, coverage: 'view'}, complete: true, checked: rows.length, read: rows.length, total: rows.length,
           records: rows.map(row => ({id: row.id, source: row.source, checked: true, note: '', matches: []})),
@@ -165,7 +167,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   const cards = () => [...byId('proposals').querySelectorAll('.proposal')];
   const status = () => byId('event').textContent;
   const asking = title => !byId('question').hidden && byId('questionTitle').textContent === title
-    && byId('tasks').hidden && byId('message').disabled && byId('proposals').hidden;
+    && byId('tasks').hidden && !byId('composer').hidden && byId('proposals').hidden;
   function choose(label) {
     const option = [...byId('questionChoices').querySelectorAll('button')].find(item => item.textContent === label);
     if (!option) throw Error('Missing choice ' + label + ' · ' + status());

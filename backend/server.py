@@ -5,8 +5,8 @@ import warnings
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from discovery import discover_links, read_pdf_request
-from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, SYSTEM, WORKFLOW_GUIDANCE
+from discovery import discover_links, read_pdf_request, safe_url
+from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
 ROOT=Path(__file__).parent
 TOKEN=secrets.token_urlsafe(32)
 MODEL=os.getenv('CATBRIDGE_MODEL','gpt-6.2-astra')
@@ -23,7 +23,11 @@ def valid_request(d):
     clean=[]; seen=set()
     for s in seg:
         if not isinstance(s,dict) or not all(isinstance(s.get(k),str) for k in ('id','source','target')) or not re.fullmatch(r'\d+',s['id']) or s['id'] in seen or len(s['source'])+len(s['target'])>24000: raise ValueError('Invalid or duplicate segment')
-        seen.add(s['id']); clean.append({k:s.get(k) for k in ('id','source','target','locked','confirmed','tagged')})
+        seen.add(s['id'])
+        row = {k:s.get(k) for k in ('id','source','target','locked','confirmed','tagged')}
+        if s.get('editableText') is True:
+            row['editableText'] = True
+        clean.append(row)
     d={**d,'segments':clean}; return d
 
 def mock(d):
@@ -139,6 +143,22 @@ def openai_json(messages, timeout=90, max_completion_tokens=8192, *, api_key=Non
         body['reasoning'] = {'effort': 'medium'}
     if tools:
         body.update(tools=list(tools), parallel_tool_calls=False)
+    response_data = provider_response(body, key, timeout)
+    try:
+        output = response_data['output']
+        calls = [item for item in output if item['type'] == 'function_call']
+        if calls:
+            if not tools or len(calls) != 1 or not isinstance(calls[0]['name'], str):
+                raise ValueError('Unexpected editor tool call.')
+            return EditorCall(calls[0]['name'], json.loads(calls[0]['arguments']))
+        parts = [part['text'] for item in output if item['type'] == 'message'
+                 for part in item['content'] if part['type'] == 'output_text']
+        return json.loads(''.join(parts))
+    except (ValueError, KeyError, TypeError):
+        raise ProviderError('api_response_invalid', 'OpenAI did not return a complete answer. Try a smaller batch.') from None
+
+
+def provider_response(body, key, timeout):
     request = urllib.request.Request(
         'https://api.openai.com/v1/responses', data=json.dumps(body).encode(),
         headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}, method='POST',
@@ -160,15 +180,7 @@ def openai_json(messages, timeout=90, max_completion_tokens=8192, *, api_key=Non
     try:
         if response_data['status'] != 'completed':
             raise ValueError('Incomplete response.')
-        output = response_data['output']
-        calls = [item for item in output if item['type'] == 'function_call']
-        if calls:
-            if not tools or len(calls) != 1 or not isinstance(calls[0]['name'], str):
-                raise ValueError('Unexpected editor tool call.')
-            return EditorCall(calls[0]['name'], json.loads(calls[0]['arguments']))
-        parts = [part['text'] for item in output if item['type'] == 'message'
-                 for part in item['content'] if part['type'] == 'output_text']
-        return json.loads(''.join(parts))
+        return response_data
     except (ValueError, KeyError, TypeError):
         raise ProviderError('api_response_invalid', 'OpenAI did not return a complete answer. Try a smaller batch.') from None
 
@@ -259,6 +271,8 @@ def matching_evidence(items, segment, context, guidance):
                 line = next((line['line'] for line in ref['passages'] if excerpt in line['text']), None)
                 if line is not None:
                     cited = {'sourceId': ref['id'], 'title': ref['title'], 'line': line}
+                    if ref.get('url'):
+                        cited['url'] = ref['url']
                     break
             if source_id and cited is None:
                 continue
@@ -329,6 +343,94 @@ def reference_evidence(value):
     return cleaned
 
 
+def research_public(requests, segments):
+    by_id = {row['id']: row for row in segments}
+    references, missed = [], set()
+    by_term = {}
+    cited_by_row = {}
+    for item in requests:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or item['id'] not in by_id:
+            continue
+        row, term = by_id[item['id']], item.get('term')
+        texts = [row['source'].strip().casefold(), row['target'].strip().casefold()]
+        if not isinstance(term, str) or not re.fullmatch(r"[^\W\d_][^\W_]*(?:[ ’'\-][^\W\d_]+){0,4}", term, re.UNICODE) or len(term) > 60:
+            missed.add(row['id'])
+            continue
+        term_key = term.casefold()
+        if term_key in texts or not any(re.search(r'(?<!\w)' + re.escape(term_key) + r'(?!\w)', value) for value in texts):
+            missed.add(row['id'])
+            continue
+        if term_key in by_term:
+            if by_term[term_key]:
+                cited_by_row.setdefault(row['id'], set()).update(by_term[term_key])
+            else:
+                missed.add(row['id'])
+            continue
+        if len(by_term) >= 3:
+            missed.add(row['id'])
+            continue
+        by_term[term_key] = set()
+        try:
+            response = provider_response({
+                'model': MODEL, 'store': False, 'max_output_tokens': 1800,
+                'tools': [{'type': 'web_search'}], 'tool_choice': 'required',
+                'input': [{'role': 'developer', 'content': 'Look up this public name or term. Cite an official primary source and an independent source when available. Search only for the supplied term.'},
+                          {'role': 'user', 'content': term}],
+            }, KEY, 45)
+            urls = []
+            for entry in response.get('output', []):
+                for part in entry.get('content', []):
+                    for citation in part.get('annotations', []):
+                        if citation.get('type') == 'url_citation':
+                            try:
+                                url = safe_url(citation.get('url'))
+                            except ValueError:
+                                continue
+                            if url not in urls:
+                                urls.append(url)
+            pages = discover_links({'links': urls[:3], 'mode': 'enhanced'})['sources'] if urls else []
+            words = [word.casefold() for word in term.split() if len(word) > 1]
+            count = len(references)
+            for page in pages:
+                # Only quote text actually retrieved from the cited page.
+                passages = [{'line': n, 'text': value[max(0, pos-70):max(0, pos-70)+445]}
+                            for n, value in enumerate(page.get('text', '').splitlines(), 1)
+                            if (pos := min((value.casefold().find(word) for word in words if word in value.casefold()), default=-1)) >= 0][:6]
+                if passages:
+                    references.append({'id': 'web-' + str(len(references)+1), 'kind':'website', 'url': page['url'],
+                                       'title': page['title'], 'passages': passages})
+            by_term[term_key] = {ref['id'] for ref in references[count:]}
+            if by_term[term_key]:
+                cited_by_row.setdefault(row['id'], set()).update(by_term[term_key])
+            else:
+                missed.add(row['id'])
+        except (ValueError, OSError):
+            missed.add(row['id'])
+    return references, missed, cited_by_row
+
+
+def review_decisions(result, segments, edits, missed):
+    reviews = result.get('reviews', [])
+    entries = {}
+    if isinstance(reviews, list):
+        for item in reviews:
+            if isinstance(item, dict) and isinstance(item.get('id'), str):
+                key = item['id']
+                entries[key] = None if key in entries else item
+    records = []
+    for row in segments:
+        key = row['id']
+        entry = entries.get(key) or {}
+        decision, reason = entry.get('decision'), entry.get('reason')
+        if key in missed:
+            decision, reason = 'open', 'The public sources could not verify this term.'
+        elif decision not in ('keep', 'open', 'edit') or not isinstance(reason, str) or not reason.strip() or (
+                (decision == 'edit') != (key in edits)) or decision == 'keep' and not row['target'].strip():
+            decision, reason = 'open', 'This segment needs an individual review.'
+        records.append({'id': key, 'decision': decision, 'reason': reason.strip()[:1200]})
+    return records
+
+
 def ai(d):
     if d.get('authorized') is not True: raise ValueError('Explicit authorization required for external AI.')
     context={k:d.get(k) for k in (
@@ -348,10 +450,27 @@ def ai(d):
         system += '\n\n' + AUTOMATIC
     if tools:
         system += '\n\n' + OPERATOR
-    result = openai_json([
-        {'role': 'system', 'content': system},
-        {'role': 'user', 'content': json.dumps({'instruction': d['message'], 'data': context}, ensure_ascii=False)},
-    ], tools=tools.values())
+    review = d.get('reviewSegments') is True
+    if review:
+        system += '\n\n' + REVIEW
+    job = context.get('jobContext') or {}
+    full = isinstance(job, dict) and isinstance(job.get('discovery'), dict) and job['discovery'].get('mode') == 'full'
+    if full:
+        system += '\n\n' + RESEARCH
+    def evaluate():
+        return openai_json([
+            {'role': 'system', 'content': system},
+            {'role': 'user', 'content': json.dumps({'instruction': d['message'], 'data': context}, ensure_ascii=False)},
+        ], tools=tools.values())
+    result = evaluate()
+    missed = set()
+    lookup_sources = {}
+    if full and isinstance(result, dict) and isinstance(result.get('research'), list) and result['research']:
+        sources, missed, lookup_sources = research_public(result['research'], d['segments'])
+        context['referenceEvidence'].extend(sources)
+        context['researchUnresolved'] = sorted(missed)
+        system += '\nThe public lookup is complete. Return the final review using the available sources.'
+        result = evaluate()
     if isinstance(result, EditorCall):
         return editor_call_result(result, tools, context)
     if not isinstance(result,dict) or not isinstance(result.get('answer'),str) or not isinstance(result.get('proposals'),list): raise ValueError('Invalid AI response shape')
@@ -361,21 +480,42 @@ def ai(d):
             raise ProviderError('api_response_invalid', 'The AI returned an invalid question. Try rephrasing the instruction.')
         return {'answer': result['answer'][:20000], 'proposals': [], 'mode': 'api', 'question': question}
     allowed={s['id']:s for s in d['segments']}; out=[]; seen=set()
+    qa_ids = {item.get('id') for item in (context.get('qaWarnings') or []) if isinstance(item, dict) and isinstance(item.get('id'), str)}
     for p in result['proposals']:
         if not isinstance(p,dict) or not all(isinstance(p.get(k),str) for k in ('id','target','reason')): continue
         s=allowed.get(p['id']);
-        if guidance is None or not s or s['locked'] is not False or s['confirmed'] is not False or s['tagged'] is not False or p['id'] in seen or not p['target'].strip() or len(p['target'])>20000 or not p['reason'].strip():continue
+        if (guidance is None or not s or s['locked'] is not False or
+                (s['confirmed'] is not False and not (s['confirmed'] is True and p['id'] in qa_ids)) or
+                (s['tagged'] is not False and not s.get('editableText')) or p['id'] in seen or p['id'] in missed or
+                not p['target'].strip() or len(p['target'])>20000 or not p['reason'].strip()): continue
         if p['target'] == s['target']:
             continue
         proposal = {'id': p['id'], 'target': p['target'], 'reason': p['reason'].strip()[:1200]}
         evidence = matching_evidence(p.get('evidence'), s, context, guidance)
+        if p['id'] in lookup_sources and not any(item.get('sourceId') in lookup_sources[p['id']] for item in evidence):
+            missed.add(p['id'])
+            continue
         if evidence:
             proposal['evidence'] = evidence
         if d.get('automatic') is True and p.get('automatic') is True and evidence:
             proposal['automatic'] = True
         seen.add(p['id'])
         out.append(proposal)
-    return {'answer':result['answer'][:20000],'proposals':out,'mode':'api'}
+    reply = {'answer':result['answer'][:20000],'proposals':out,'mode':'api'}
+    if review:
+        records = review_decisions(result, d['segments'], seen, missed)
+        reported = {item['id']:item for item in result.get('reviews', []) if isinstance(item, dict) and isinstance(item.get('id'), str)} if isinstance(result.get('reviews'), list) else {}
+        for record in records:
+            key = record['id']
+            if record['decision'] != 'keep':
+                continue
+            evidence = matching_evidence(reported.get(key, {}).get('evidence'), allowed[key], context, guidance)
+            if key in lookup_sources and not any(item.get('sourceId') in lookup_sources[key] for item in evidence):
+                record.update(decision='open', reason='Review the public source before accepting this term.')
+            elif evidence:
+                record['evidence'] = evidence
+        reply['reviews'] = records
+    return reply
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
