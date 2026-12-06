@@ -356,7 +356,45 @@ def run_in_chromium(token):
             panel_click(panel.locator('#qaTask'))
             expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review', timeout=12000)
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
-            print('Verified one-at-a-time, semi-automatic and fully automatic flows in Phrase fixtures.')
+            panel_click(panel.get_by_role('button', name='View changes',exact=True))
+            panel_click(panel.locator('#changeHistory').get_by_role('button',name='Clear history',exact=True))
+            panel_click(panel.locator('#questionChoices').get_by_role('button',name='Clear history',exact=True))
+            expect(panel.locator('#event')).to_have_text('Change history cleared for this job.')
+            native.evaluate("""() => {
+                const primary=fixture.rows[0],repeat=fixture.rows[6];
+                primary.target='Original A.';primary.confirmed=false;primary.repeatTo=6;
+                repeat.source=primary.source;repeat.target='Original B.';repeat.confirmed=true;
+                fixture.populate();
+            }""")
+            panel_click(panel.locator('[data-tab="discovery"]'))
+            panel_click(panel.locator('#runDiscovery'))
+            expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.',timeout=12000)
+            expect(panel.locator('#runDiscovery')).to_be_enabled()
+            panel_click(panel.locator('[data-tab="segments"]'))
+            panel.locator('#segmentLookup').fill('1')
+            panel_click(panel.locator('#rows').get_by_role('button',name='Draft target'))
+            panel.locator('#draftText').fill('Reviewed text.')
+            panel_click(panel.locator('#previewDraft'))
+            panel_click(panel.locator('#applySuggestion'))
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Reviewed text.')
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
+            expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1')
+            expect(panel.locator('#changeHistory')).to_contain_text('repetition of #1')
+            native.evaluate("fixture.rows[6].target='Translator’s later edit.'; fixture.populate()")
+            log=panel.locator('#changeHistory')
+            if not log.evaluate('element=>element.open'):
+                panel_click(log.locator('summary').first)
+            panel_click(log.locator('.jobline').filter(has_text='Segment #1').get_by_role('button',name='Restore original'))
+            expect(panel.locator('#questionTitle')).to_have_text('Restore over later changes?')
+            expect(panel.locator('#questionDetail')).to_contain_text('Translator’s later edit.')
+            panel_click(panel.locator('#questionChoices').get_by_role('button',name='Restore original'))
+            expect(first.locator('.twe_target .te_text_container')).to_have_text('Original A.')
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
+            expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Not confirmed')
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
+            expect(panel.locator('#changeHistory')).to_have_count(0)
+            expect(editor.locator('#job-status-button')).to_have_text('Accepted')
+            print('Verified guided, semi-automatic and fully automatic workflows, protected repetitions and exact restore.')
         finally:
             context.close()
 

@@ -131,6 +131,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         populate();
         setTimeout(() => {
           rows[index].confirmed = true;
+          if (Number.isInteger(rows[index].repeatTo)) rows[rows[index].repeatTo].confirmed=true;
           save();
           populate();
           if (rows[index].hideAfterConfirmation) {
@@ -181,7 +182,17 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         renderTarget();
       });
       const nativeBlur = input.blur.bind(input);
-      input.blur = () => { blurs.push(index+1); save(); nativeBlur(); };
+      input.blur = () => {
+        blurs.push(index+1);
+        nativeBlur();
+        if (Number.isInteger(rows[index].repeatTo)) {
+          const repeated=rows[rows[index].repeatTo];
+          repeated.target=rows[index].target;
+          repeated.confirmed=rows[index].confirmed;
+          populate();
+        }
+        save();
+      };
       if (rows[index].nativeTagged) {
         const inline=(kind,token)=>{
           const tag=document.createElement('span');
@@ -450,8 +461,8 @@ async function testPhraseAdapter() {
   const updated=await adapter.applyTarget(tagged,tagged.target.replace('original','approved'));
   check(updated.target===tagged.target.replace('original','approved') && updated.targetTags.length===2
     && updated.targetTags[1].offset===updated.target.length,'Edit a long tagged target and read back its complete text and tag positions');
-  const restored=await adapter.restoreTarget(updated,tagged.target,false);
-  check(CATCore.same(tagged,restored),'Restore the entire long target and its inline tags');
+  const restoredTagged=await adapter.restoreTarget(updated,tagged.target,false);
+  check(CATCore.same(tagged,restoredTagged),'Restore the entire long target and its inline tags');
   qaFixture.qaRun.onclick = () => { qaFixture.qaBody.textContent = 'No warnings found'; };
   const emptyQA = await adapter.runQA();
   check(emptyQA.ready && emptyQA.issues.length === 0, 'Recognize a finished QA run with no warnings');
