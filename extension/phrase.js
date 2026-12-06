@@ -531,9 +531,13 @@
       return mounted(view).find(({row}) => row.id === before.id && row.position === before.position);
     }
 
-    async function applyTarget(before, replacement) {
+    async function applyTarget(before, replacement, restoring = false) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
-      Core.checkUpdate(before, before, replacement);
+      if (restoring) {
+        if (typeof replacement !== 'string' || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
+          throw Error('Restore tagged content in Phrase.');
+        }
+      } else Core.checkUpdate(before, before, replacement);
       if (!Number.isSafeInteger(before.position) || !/^\d+$/.test(before.id)) {
         throw Error('The edit is missing a stable Phrase segment identifier.');
       }
@@ -595,7 +599,12 @@
         requireRunning();
 
         dispatched = true;
-        pasteTarget(input, replacement);
+        if (restoring && !replacement.length) {
+          input.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', {
+            key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8,
+            bubbles: true, cancelable: true, composed: true,
+          }));
+        } else pasteTarget(input, replacement);
         const updated = await waitFor(() => {
           const current = readEntry().row;
           if (sameRow(after, current)) return current;
@@ -619,16 +628,16 @@
       }
     }
 
-    async function confirmSegment(before) {
+    async function setConfirmation(before, confirmed) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
       if (!Number.isSafeInteger(before?.position) || !/^\d+$/.test(before.id)) {
         throw Error('Confirmation requires a stable Phrase segment identifier.');
       }
       const session = currentView(doc);
-      if (!Core.phraseConfirmable(before, session.jobStatus)) {
-        throw Error('Choose an unlocked, unconfirmed Phrase segment with a target.');
+      if (before.confirmed !== !confirmed || !Core.phraseConfirmable({...before, confirmed:false}, session.jobStatus)) {
+        throw Error('Choose an unlocked Phrase segment with the expected confirmation state.');
       }
-      const expected = {...before, confirmed: true};
+      const expected = {...before, confirmed};
       function requireRunning() {
         if (cancelled) throw Error('Stopped before confirming this segment.');
       }
@@ -637,13 +646,14 @@
         if (!sameRow(before, entry?.row)) throw Error('The target or segment state changed after review.');
         return entry;
       }
-      function confirmationButton() {
+      function confirmationControl() {
         requireRunning();
         const entry = readOriginal();
         const selection = session.scroll.querySelectorAll('.twe_segment.twe_selected');
         if (selection.length !== 1 || selection[0] !== entry.element) return null;
-        const button = entry.element.querySelector('.twe_confirm_icon button[aria-label="Not confirmed"]');
-        return enabled(button) ? button : null;
+        const label = confirmed ? 'Not confirmed' : 'Confirmed';
+        const button = entry.element.querySelector(`.twe_confirm_icon button[aria-label="${label}"]`);
+        return enabled(button) ? (confirmed ? button : entry.element.querySelector('.twe_position')) : null;
       }
 
       writing = true;
@@ -657,13 +667,17 @@
         const position = readOriginal().element.querySelector('.twe_position');
         if (!enabled(position)) throw Error('Phrase did not expose the segment number for selection.');
         position.click();
-        if (!await waitFor(confirmationButton)) throw Error('Phrase did not select a single segment with a confirmation button.');
-        const button = confirmationButton();
-        if (!button) throw Error('The Phrase segment selection changed before confirmation.');
+        if (!await waitFor(confirmationControl)) throw Error('Phrase did not select a single segment with the expected confirmation control.');
+        const control = confirmationControl();
+        if (!control) throw Error('The Phrase segment selection changed before updating its confirmation state.');
 
         const offset = session.scroll.scrollTop;
         dispatched = true;
-        button.click();
+        if (confirmed) control.click();
+        else control.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+          ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, composed: true,
+        }));
         const after = await waitFor(() => {
           const entry = findInView(session, before);
           if (!entry) {
@@ -674,7 +688,7 @@
           if (!sameRow(before, entry.row)) throw Error('The target or segment state changed during confirmation.');
           return null;
         }, 3000);
-        if (!after) throw Error('Phrase did not show a verified confirmation.');
+        if (!after) throw Error('Phrase did not show the requested confirmation state.');
         return after;
       } catch (error) {
         if (dispatched) throw Error(error.message + ' Inspect segment #' + before.id + ' in Phrase before retrying.');
@@ -682,6 +696,20 @@
       } finally {
         writing = false;
       }
+    }
+
+    async function restoreTarget(before, replacement, originalConfirmed) {
+      if (!before || typeof replacement !== 'string' || typeof originalConfirmed !== 'boolean'
+        || !Core.phraseDraftable({...before, confirmed:false}, currentView(doc).jobStatus)
+        || before.confirmed === null || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
+        throw Error('Choose an editable Phrase target recorded in the change history.');
+      }
+      let current = await reveal(before.id, before.position);
+      if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
+      if (before.target === replacement && before.confirmed === originalConfirmed) return current;
+      if (current.confirmed) current = await setConfirmation(current, false);
+      if (current.target !== replacement) current = await applyTarget(current, replacement, true);
+      return originalConfirmed ? setConfirmation(current, true) : current;
     }
 
     const qaPanel = () => doc.querySelector('#qa-panel.active');
@@ -696,7 +724,7 @@
         const info = row.querySelector('.info-column')?.textContent.trim() ?? '';
         const message = info && info !== type ? type + ' · ' + info : type;
         const ignored = Boolean(row.querySelector('.qa-ignored, [aria-label="Remove ignore"]'));
-        return {row, issue: {index, id: lastId, message: message.slice(0, 600), ignored}};
+        return {row, issue: {index, id: lastId, type, message: message.slice(0, 600), ignored}};
       });
     }
 
@@ -714,7 +742,7 @@
         || /^no (?:qa )?(?:warnings|issues|errors)(?: (?:were )?found)?[.!]?$/i
           .test(panel.querySelector('.qa-panel-body')?.textContent.trim() ?? '');
       return {
-        issues: entries.slice(0, 200).map(entry => entry.issue), listed: entries.length,
+        issues: entries.map(entry => entry.issue), listed: entries.length,
         more: Boolean(moreQAButton(panel)), panelOpen: true, ready,
       };
     }
@@ -818,7 +846,8 @@
       scan,
       discover, discoveryProgress: () => discoveryProgress,
       stop: () => { cancelled = true; return {stopped: scanning || discovering || writing || handlingQA}; },
-      reveal, applyTarget, confirmSegment, qa, runQA, loadMoreQA, goToQAIssue,
+      reveal, applyTarget, restoreTarget, confirmSegment: before => setConfirmation(before, true),
+      qa, runQA, loadMoreQA, goToQAIssue,
     };
   }
 

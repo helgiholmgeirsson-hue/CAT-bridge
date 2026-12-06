@@ -69,11 +69,13 @@ function mockWorkspace() {
     throw Error('Unexpected network action in Discovery fixture.');
   };
   localStorage.removeItem('catbridge.googleSources');
-  globalThis.workspaceFixture = {requests, tokenRequests, reply, rejectState() { badState = true; }};
+  globalThis.workspaceFixture = {requests, tokenRequests, reply,
+    connection() { return authorize?.searchParams.get('connection'); },
+    rejectState() { badState = true; }};
 }
 
 async function testWorkspaceSources() {
-  const {requests, tokenRequests, reply, rejectState} = workspaceFixture;
+  const {requests, tokenRequests, reply, connection, rejectState} = workspaceFixture;
   const assert = (condition, message) => { if (!condition) throw Error(message); };
   const abort = new AbortController();
   const job = {jobId: 'Job123456', job: 'Winter Layers-en-da-dk-MTP.mxliff'};
@@ -90,9 +92,13 @@ async function testWorkspaceSources() {
   assert(!CATWorkspace.grants().length, 'Disconnect removes automatic source access.');
 
   await CATAccount.signIn();
+  assert(connection() === 'google-oauth2', 'Google is the default managed sign-in connection.');
   assert((await CATAccount.session()).token.length === 128, 'Managed sign-in stores only the verified-flow session.');
   await CATAccount.signOut();
   assert(await CATAccount.session() === null, 'Signing out clears the active session.');
+  await CATAccount.signIn('email');
+  assert(connection() === 'Username-Password-Authentication', 'Email uses the configured database connection.');
+  await CATAccount.signOut();
   rejectState();
   let rejected = false;
   try { await CATAccount.signIn(); } catch { rejected = true; }
@@ -159,6 +165,9 @@ async function testManagedPanel() {
   nav('chat');
   el('previewTask').click();
   await wait(() => asking('Sign in to CAT Bridge'), 'Offer account sign-in from the task');
+  if (el('questionChoices').querySelector('.primary').textContent !== 'Continue with Google') {
+    throw Error('Google should be the primary hosted sign-in action.');
+  }
   choose();
   await wait(() => asking('Accept AI processing terms') && managedFixture.requests === 0, 'Require the account’s consent before the first AI request');
   choose();

@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CAT Bridge</title><link rel="stylesheet" href="panel.css"></head><body>
-<header><div class="brand"><div class="logo">CB</div><div><h1>CAT Bridge</h1><p id="version">Version 0.6.1</p></div></div><span class="pill" id="status">Not attached</span></header>
+<header><div class="brand"><div class="logo">CB</div><div><h1>CAT Bridge</h1><p id="version">Version 0.7.0</p></div></div><span class="pill" id="status">Not attached</span></header>
 <section class="job">
   <div class="jobline"><span id="job">No job connected</span><button id="attach" class="primary">Attach tab</button></div>
   <div class="sub" id="workflow">Open Phrase or the synthetic demo.</div>
@@ -79,7 +79,7 @@
   <div class="toolbar" id="rowNavigation" hidden><button id="previousRows">Previous</button><span id="pageNumber"></span><button id="nextRows">Next</button></div>
   <div id="rows"></div>
 </div>
-<div class="tab" id="qa" hidden><div class="toolbar"><button id="runQA" class="primary">Run QA</button><button id="readQA">Read QA list</button><button id="moreQA" hidden>Show more</button><button id="previewQAFixes" hidden>Preview QA fixes</button></div><p class="sub" id="qaStatus">No QA results loaded.</p><div id="issues"></div></div>
+<div class="tab" id="qa" hidden><div class="toolbar"><button id="runQA" class="primary">Run QA</button><button id="readQA">Read QA list</button><button id="moreQA" hidden>Show more</button></div><p class="sub" id="qaStatus">No QA results loaded.</p><div id="issues"></div></div>
 <div class="tab" id="setup" hidden>
   <h2>Discovery</h2>
   <label for="discoveryDefault">Default for new jobs</label>
@@ -95,7 +95,7 @@
   </section>
   <section id="managedAccount" hidden>
     <h2>CAT Bridge account</h2><p id="accountState" class="sub"></p>
-    <div class="toolbar"><button id="signInAccount" class="primary">Sign in</button><button id="signOutAccount" hidden>Sign out</button></div>
+    <div class="toolbar"><button id="signInAccount" class="primary">Continue with Google</button><button id="signInEmail">Use email</button><button id="signOutAccount" hidden>Sign out</button></div>
   </section>
   <section id="localAISetup">
   <h2>Local backend</h2>

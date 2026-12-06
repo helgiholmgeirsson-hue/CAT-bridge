@@ -2,6 +2,8 @@
 .inline-tag{display:inline-block;margin:0 2px;padding:0 4px;border-radius:4px;background:#e6eef7;color:#234c70;font:11px/1.5 ui-monospace,monospace;white-space:nowrap}#draftText{min-height:84px}#rowNavigation{justify-content:space-between}
 .proposal .check{margin:0 0 7px;align-items:center}.edit-error{color:#8f2f28}.proposal .old,.proposal .new{padding:5px 7px;background:#f3f6f9;border-radius:4px}
 .proposal details{margin:8px 0}.proposal summary{cursor:pointer;color:var(--blue);font-weight:600}.proposal blockquote{margin:3px 0 8px;padding:4px 8px;border-left:2px solid var(--line);white-space:pre-wrap}
+.edit-options summary, #changeHistory summary { cursor: pointer; color: var(--blue); }
+#changeHistory .jobline { margin: 7px 0; }
 #discoveryTitle { margin: 0 0 5px; }
 #discoveryProgress { width: 100%; accent-color: var(--blue); margin: 8px 0; }
 .discovery-facts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin: 12px 0; }

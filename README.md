@@ -1,4 +1,4 @@
-# CAT Bridge 0.6.1
+# CAT Bridge 0.7.0
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -24,23 +24,25 @@ Open **Chat** and choose the suggested task for the assigned translation, MTPE, 
 
 The [startup brief](backend/editor_brief.py) accompanies each AI request. It explains the assigned linguist’s role, how to use the job’s references, what counts as a justified edit, and how to report Phrase actions. Each request also includes the applicable job evidence and separate coverage for the editor scan and reference search. Expand **Why** to see each proposal’s reason and verified excerpts with their source and line where available.
 
-- **Review one suggestion at a time** shows editable proposals with **Apply & next** and **Skip**. Use **View all** to review a batch.
+- **Review one suggestion at a time** shows editable proposals with **Apply & confirm** and **Skip**. Use **More → Apply as draft** to keep a target unconfirmed. Use **View all** to review a batch.
 - **Review suggestions as a batch** starts in the batch view. Apply selected changes or the whole proposed batch.
 - **Apply supported fixes and run QA** is an opt-in mode for the attached job. It works through eligible rows in batches, pauses on questions or unsupported suggestions, verifies applied text, and runs native QA at the end.
 
-Segment confirmation is a separate action. Use **Confirm selected** or **Confirm applied edits** to verify and confirm the intended targets. Native **Run Phrase QA** lists warnings and lets you open the affected segments. **Show more** loads additional warnings where available. The writer verifies identity, text, and editability before applying, followed by an exact read-back. Locked, read-only, tagged, and already confirmed rows stay available as Discovery context.
+**Apply & confirm** saves the original locally, verifies the written target, then confirms the segment. **Change history → Restore original** restores the target and its recorded confirmation state. If the live target has since changed, review the current text against the original before restoring it. Use **Clear history** in the same panel to remove the saved copies for the job. For a draft, **Confirm selected** and **Confirm applied edits** are still available.
+
+**Run Phrase QA** uses the warnings pane inside Phrase. CAT Bridge reads the findings, loads additional results when available, and prepares eligible target fixes. After applying QA fixes, it reruns Phrase QA and verifies the result before confirming the affected targets. It leaves unresolved or newly flagged work for review in Phrase. Locked, read-only, tagged, and already confirmed rows stay available as Discovery context.
 
 Chat can reveal a named segment, run native Phrase QA, or open the confirmation review for selected, applied, or numbered segments. For example, ask “Could you confirm the targets we just applied?” CAT Bridge shows the intended segments and reports the count Phrase verifies. Review and automatic editing use the existing controls.
 
 ## Local test bundle
 
-Unzip `CAT_Bridge_v0.6.1.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
+Unzip `CAT_Bridge_v0.7.0.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
 
 Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Setup** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Setup for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
 
 ## Managed deployment
 
-Managed builds use an HTTPS CAT Bridge service and an Auth0 native application with Universal Login. Configure Google and email connections at the identity provider for the sign-in choices you want to offer. Enable Authorization Code with PKCE. Set the provider’s access-token audience and allow `https://<extension-id>.chromiumapp.org/signin` as a callback. Use RS256 and the issuer’s published JWKS. [Auth0 native PKCE flow](https://auth0.com/docs/get-started/authentication-and-authorization-flow/authorization-code-flow-with-pkce) · [Chrome Identity API](https://developer.chrome.com/docs/extensions/reference/api/identity)
+Managed builds use an HTTPS CAT Bridge service and an Auth0 native application with Universal Login. Enable the `google-oauth2` connection for **Continue with Google** and `Username-Password-Authentication` for **Use email**. Basic Discovery is available before sign-in. Enable Authorization Code with PKCE. Set the provider’s access-token audience and allow `https://<extension-id>.chromiumapp.org/signin` as a callback. Use RS256 and the issuer’s published JWKS. [Auth0 native PKCE flow](https://auth0.com/docs/get-started/authentication-and-authorization-flow/authorization-code-flow-with-pkce) · [Chrome Identity API](https://developer.chrome.com/docs/extensions/reference/api/identity)
 
 | Service environment variable | Value |
 | --- | --- |

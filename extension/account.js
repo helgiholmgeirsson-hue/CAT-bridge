@@ -11,7 +11,7 @@
     return saved?.expires > Date.now() + 15000 && typeof saved.token === 'string' ? saved : null;
   }
 
-  async function signIn() {
+  async function signIn(provider = 'google') {
     if (!config || !chrome.identity?.launchWebAuthFlow) throw Error('Account sign-in is available in the managed Chrome build.');
     const redirect = chrome.identity.getRedirectURL('signin');
     const verifier = random(48);
@@ -21,6 +21,7 @@
     authorize.search = new URLSearchParams({
       client_id: config.clientId, redirect_uri: redirect, response_type: 'code', scope: 'openid',
       audience: config.audience, state, code_challenge_method: 'S256', code_challenge: challenge,
+      connection: provider === 'email' ? 'Username-Password-Authentication' : 'google-oauth2',
     });
     const returned = await chrome.identity.launchWebAuthFlow({url: authorize.href, interactive: true});
     const callback = returned && new URL(returned);

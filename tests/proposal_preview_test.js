@@ -19,9 +19,9 @@ function mockProposalWorkflow() {
   const backendCalls = [];
   const chatRequests = [];
   const editorCalls = [];
-  const qaResults = {panelOpen:true, ready:true, more:false, issues:[
-    {index:0, id:'4', message:'Sample QA warning', ignored:false},
-    {index:1, id:'2', message:'Sample ignored warning', ignored:true},
+  const qaResults = {panelOpen:true, ready:true, more:false, listed:3, issues:[
+    {index:0, id:'2', message:'Sample QA warning', ignored:false},
+    {index:1, id:'4', message:'Sample ignored warning', ignored:true},
     {index:2, id:'5', message:'Warning on a read-only target', ignored:false},
   ]};
   let apiConfigured = false;
@@ -58,13 +58,13 @@ function mockProposalWorkflow() {
       throw Error('Unexpected request in the proposal fixture');
     }
     chatRequests.push(request);
-    if (request.message.startsWith('Review the listed Phrase QA warnings')) {
-      if (request.segments.length !== 1 || request.segments[0].id !== '4'
+    if (request.message.startsWith('Review the supplied native Phrase QA warnings')) {
+      if (request.segments.length !== 1 || request.segments[0].id !== '2'
         || request.qaWarnings.length !== 1 || request.qaWarnings[0].message !== qaResults.issues[0].message) {
         throw Error('Only send QA warnings for the eligible submitted segment');
       }
       return {ok:true, json:async()=>({answer:'One QA fix.', proposals:[{
-        id:'4', target:'QA correction', reason:'Sample QA warning',
+        id:'2', target:'QA correction', reason:'Sample QA warning',
       }]})};
     }
     if (request.segments.length !== 4 || request.qaWarnings.length) throw Error('Unexpected edit preview scope');
@@ -116,7 +116,7 @@ function mockProposalWorkflow() {
           records: rows.map(row => ({id: row.id, source: row.source, checked: true, note: '', matches: []})),
         }};
         if (message.op === 'qa' || message.op === 'runQA') return {ok:true, value:qaResults};
-        if (message.op === 'qaClick' && message.index === 0 && message.id === '4' && !message.ignore) {
+        if (message.op === 'qaClick' && message.index === 0 && message.id === '2' && !message.ignore) {
           return {ok:true, value:qaResults};
         }
         if (message.op === 'update') {
@@ -229,9 +229,9 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   byId('skipSuggestion').click();
   await expect(() => cards().length===1 && firstTarget().value==='Proposed 1' && attempted.length===0,
     'Skip without losing or applying the edited suggestion');
-  byId('applySuggestion').click();
+  cards()[0].querySelector('.edit-options button').click();
   await expect(() => applied.join(',')==='2' && !confirmed.length && cards().length===1 && firstTarget().value==='Proposed 2',
-    'Apply one suggestion and show the next one');
+    'Apply as draft and show the next one');
   byId('proposalView').click();
   await expect(() => cards().length===3 && firstTarget().value===typed, 'View all retains the edit to the skipped suggestion');
   byId('proposalView').click();
@@ -244,41 +244,33 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   await expect(() => attempted.join(',') === '2,1,3' && status().includes('Stopped at segment #3') && cards().length===2,
     'Stop before the next write after a stale target');
   await expect(() => applied.join(',') === '2,1' && status().includes('Verified 1 of 2'), 'Report a partial selected batch accurately');
-  await expect(() => cards()[0].querySelector('input').disabled && byId('applyAll').textContent === 'Apply all (1)',
+  await expect(() => cards()[0].querySelector('input').disabled && byId('applyAll').textContent === 'Apply all & confirm (1)',
     'Leave the failed edit visible and the untouched edit available');
   byId('applyAll').click();
-  await expect(() => applied.join(',') === '2,1,4' && status().includes('Verified 1 of 1'), 'Apply remaining eligible edits');
+  await expect(() => applied.join(',') === '2,1,4' && confirmed.map(row=>row.id).join(',')==='1,4'
+    && status().includes('Confirmed 1 of 1'), 'Apply and confirm the remaining eligible edits');
 
-  const backendCallsBeforeQA=backendCalls.length;
   byId('message').value='Could you run Phrase QA please?';
   byId('send').click();
-  await expect(() => !byId('qa').hidden && byId('issues').textContent.includes('Sample QA warning')
-    && editorCalls[editorCalls.length - 1] === 'runQA' && backendCalls.length === backendCallsBeforeQA,
-    'Run native QA from chat without using the provider');
-  byId('issues').querySelector('.issuecard button').click();
-  await expect(() => editorCalls[editorCalls.length - 1] === 'qaClick' && status().includes('Opened segment #4'),
-    'Open the native warning’s segment');
-  byId('previewQAFixes').click();
   await expect(() => chatRequests.length === 4 && cards().length===1 && firstTarget().value==='QA correction'
-    && attempted.join(',') === '2,1,3,4', 'Preview QA fixes using the saved consent');
+    && attempted.join(',') === '2,1,3,4' && editorCalls.includes('runQA') && byId('qa').hidden
+    && !byId('issues').childElementCount, 'Run Phrase QA and prepare fixes with no duplicate list');
+  Array.from(cards()[0].querySelectorAll('button')).find(button=>button.textContent==='Show in Phrase').click();
+  await expect(() => editorCalls[editorCalls.length - 1] === 'qaClick' && status().includes('Opened segment #2'),
+    'Open the native warning’s segment');
 
   document.querySelector('[data-tab="segments"]').click();
   byId('confirmSelection').click();
   await expect(() => asking('Confirm 1 Phrase segment?') && byId('questionDetail').textContent.includes('#2')
-    && confirmed.length===0, 'Offer explicit confirmation for the selected segment');
+    && confirmed.length===2, 'Offer explicit confirmation for the selected draft');
   choose('Cancel');
-  await expect(() => byId('question').hidden && confirmed.length===0, 'Cancel confirmation before touching Phrase');
+  await expect(() => byId('question').hidden && confirmed.length===2, 'Cancel confirmation before touching Phrase');
   document.querySelector('[data-tab="segments"]').click();
   byId('confirmSelection').click();
   await expect(() => asking('Confirm 1 Phrase segment?'), 'Review the same selected segment again');
   choose('Confirm segments');
-  await expect(() => confirmed.map(row=>row.id).join(',')==='2' && status().includes('Verified 1 of 1'), 'Confirm the selected segment');
-  byId('confirmAppliedEdits').click();
-  await expect(() => asking('Confirm 2 Phrase segments?') && byId('questionDetail').textContent.includes('#1, #4'),
-    'Offer the remaining applied edits for confirmation');
-  choose('Confirm segments');
-  await expect(() => confirmed.map(row=>row.id).join(',')==='2,1,4' && confirmed[1].target===typed
-    && status().includes('Verified 2 of 2') && !byId('confirmAppliedEdits'), 'Confirm the exact edited targets');
+  await expect(() => confirmed.map(row=>row.id).join(',')==='1,4,2' && confirmed[0].target===typed
+    && status().includes('Verified 1 of 1') && !byId('confirmAppliedEdits'), 'Confirm the exact selected draft');
 
   document.querySelector('[data-tab="setup"]').click();
   byId('apiKey').value = 'sk-replacement-fixture-key';

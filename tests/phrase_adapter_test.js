@@ -117,6 +117,13 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         el.classList.add('twe_selected');
       };
       const confirm = el.querySelector('.twe_confirm_icon button');
+      el.addEventListener('keydown', event => {
+        if (event.code !== 'Enter' || !event.ctrlKey || !event.shiftKey
+          || editorSelection.size !== 1 || !editorSelection.has(index) || !rows[index].confirmed) return;
+        rows[index].confirmed = false;
+        save();
+        populate();
+      });
       confirm.onclick = () => {
         confirmations.push({id:index+1, selected:[...editorSelection].map(position=>position+1)});
         // A scroll can replace the mounted row while confirmation is pending.
@@ -147,6 +154,12 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
       renderTarget();
       target.addEventListener('mousedown', () => input.focus({preventScroll:true}));
       input.addEventListener('keydown', event => {
+        if (event.code === 'Backspace' && target.querySelector('.te_highlight_selection')) {
+          event.preventDefault();
+          rows[index].target = '';
+          renderTarget();
+          return;
+        }
         if (!(event.ctrlKey || event.metaKey) || event.code !== 'KeyA') return;
         event.preventDefault();
         const span = target.firstElementChild;
@@ -232,7 +245,7 @@ async function testPhraseDiscovery() {
   return 'Phrase Discovery passed: read-only selection, delayed matches, stale results, scope and cancellation.';
 }
 
-function mountFixtureQA(scroller) {
+function mountFixtureQA(scroller, editableWarning = false) {
   const qaPanel = document.getElementById('qa-panel');
   const qaRun = document.getElementById('qa-run-button');
   const qaBody = qaPanel.querySelector('.qa-panel-body');
@@ -245,11 +258,14 @@ function mountFixtureQA(scroller) {
     runs++;
     qaRun.disabled = true;
     setTimeout(() => {
+      const target = scroller.querySelector('[data-position="6"] .twe_target .te_text_container')?.textContent;
+      const warning = editableWarning && (target === '' ? 'Empty target' : target === 'Test typo.' ? 'Spelling' : '');
       qaBody.innerHTML = `
         <table id="qa-results-table">
           <tr><td class="seq-no-col">#</td><td>Type</td></tr>
           <tr><td class="seq-no">3</td><td class="type-column">Tags</td><td class="info-column">Formatting</td><td aria-label="Ignore"></td></tr>
           <tr><td class="seq-no"></td><td class="type-column qa-ignored">Spelling</td><td class="info-column">example</td></tr>
+          ${warning ? `<tr><td class="seq-no">7</td><td class="type-column">${warning}</td></tr>` : ''}
         </table><button>Show more</button>`;
       qaBody.querySelector('.type-column').onclick = () => {
         scroller.scrollTop = 30;

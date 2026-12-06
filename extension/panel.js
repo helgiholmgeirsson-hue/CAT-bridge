@@ -9,6 +9,7 @@ let tab=null, snap=null, selected=new Set(), proposals=[], report=null, history=
 let draft=null, pageIndex=0;
 let question=null, backendConnection=null;
 let discovery=null, discoveryRunning=false;
+let pendingQAIssue=null;
 const selectedProposals=new Set();
 const appliedTargets=new Map();
 let proposalIndex=0, viewAllProposals=false;
@@ -60,7 +61,7 @@ function invalidate() {
   $('references').value='';
   $('issues').replaceChildren();
   $('moreQA').hidden=true;
-  $('previewQAFixes').hidden=true;
+  pendingQAIssue=null;
   text($('qaStatus'),'No QA results loaded.');
   closeDraft();
   pageIndex=0;
@@ -77,7 +78,7 @@ async function current() {
 }
 async function rpc(op, params={}) {
   const t=await current();
-  if (!t.active && ['scan','discover','reveal','update','confirm','runQA','qaMore','qaClick'].includes(op)) {
+  if (!t.active && ['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick'].includes(op)) {
     throw Error('Switch to the attached editor tab before continuing.');
   }
   let r;
@@ -204,8 +205,10 @@ function render() {
   text($('eligible'),snap?.segments.filter(s=>snap.nativePhrase?draftable(s):eligible(s)).length??'—');
   text($('scope'),scopeLabel(snap));
   $('scanView').hidden=!snap?.nativePhrase;
-  $('runQA').disabled=!snap?.demo&&!snap?.nativePhrase;
-  text($('runQA'),snap?.demo?'Run demo QA':'Run Phrase QA');
+  document.querySelector('[data-tab="qa"]').hidden=!snap?.demo;
+  if (!snap?.demo && !$('qa').hidden) toggle('chat');
+  $('runQA').disabled=!snap?.demo;
+  text($('runQA'),'Run demo QA');
   renderConfirmSelection();
   $('demoFilters').hidden=!snap?.demo;
   renderTasks();
@@ -217,7 +220,7 @@ function render() {
 
 function renderConfirmSelection() {
   const control=$('confirmSelection');
-  control.hidden=!snap?.demo && !snap?.nativePhrase;
+  control.hidden=!snap?.demo && (!snap?.nativePhrase || !canWritePhrase());
   control.disabled=!snap?.demo && (snap?.jobStatus!=='Accepted' || !selected.size);
   text(control,snap?.demo?'Confirm selected / mounted':'Confirm selected ('+selected.size+')');
 }
@@ -256,7 +259,7 @@ function renderSegments() {
     if(s.tagged)line.append(node('span','Tagged','muted'));
     if(snap.nativePhrase){
       line.append(button('Reveal',async()=>{await rpc('reveal',{id:s.id,position:s.position});event('Revealed segment #'+s.id+'.');}));
-      if(draftable(s))line.append(button('Draft target',async()=>openDraft(s)));
+      if(draftable(s) && canWritePhrase())line.append(button('Draft target',async()=>openDraft(s)));
     }
     card.append(line,formattedText(s.source,s.sourceTags),formattedText(s.target,s.targetTags,'muted'));
     root.append(card);
@@ -458,16 +461,18 @@ async function renderAccount() {
   if (!managed) return;
   const signed=Boolean(await account.session());
   $('signInAccount').hidden=signed;
+  $('signInEmail').hidden=signed;
   $('signOutAccount').hidden=!signed;
   text($('accountState'),signed?'Signed in':'Sign in with Google or email to use AI and read web references.');
 }
 
-async function signIn() {
-  await account.signIn();
+async function signIn(provider) {
+  await account.signIn(provider);
   try { backendConnection=await request('/pair',{},AbortSignal.timeout(8000)); }
   catch (error) { await account.signOut(); throw error; }
   await renderAccount();
   renderAiTerms();
+  render();
   event('CAT Bridge account connected.');
 }
 
@@ -562,14 +567,121 @@ function proposalIssue(edit) {
 
 const canApplyProposal=edit=>!proposalIssue(edit);
 
+function canWritePhrase() {
+  return !managed || /^[a-f0-9]{32}$/.test(backendConnection?.consentId || '');
+}
+
+function changeKey(id='') {
+  if (!canWritePhrase() || !snap?.nativePhrase || !snap.jobId) return null;
+  const accountId=managed?backendConnection.consentId:'local';
+  return `catbridge.changes:${accountId}:${encodeURIComponent(snap.jobId)}:${id}`;
+}
+
+function readChange(key) {
+  const raw=localStorage.getItem(key);
+  if (!raw) return null;
+  const entry=JSON.parse(raw);
+  if (typeof entry?.original?.target!=='string' || !entry.last || !key.endsWith(':'+entry.original.id)) {
+    throw Error('The saved original could not be read.');
+  }
+  return entry;
+}
+
+function rememberOriginal(row,target) {
+  const key=changeKey(row.id);
+  if (!key) throw Error('Sign in to CAT Bridge before applying a Phrase edit.');
+  const previous=readChange(key);
+  if (previous && (previous.original.source!==row.source || previous.original.position!==row.position)) {
+    throw Error('The saved original belongs to a different segment.');
+  }
+  // Keep the original available even if the browser closes after a write and before readback.
+  const original=previous?.original??row;
+  localStorage.setItem(key,JSON.stringify({original,last:row,pending:target}));
+  return {key,original};
+}
+
+async function restoreOriginal(key) {
+  const entry=readChange(key);
+  if (!entry) throw Error('This saved original has already been removed.');
+  const attached=tab;
+  const rev=revision;
+  const original=entry.original;
+  const current=await rpc('reveal',{id:original.id,position:original.position});
+  if (attached!==tab || rev!==revision || changeKey(original.id)!==key) return;
+  if (current.source!==original.source || current.position!==original.position) {
+    throw Error('The segment no longer matches its saved original.');
+  }
+  const restore=async()=>{
+    if (attached!==tab || rev!==revision || changeKey(original.id)!==key) return;
+    setQuestion(null);
+    event('Restoring segment #'+original.id+'…');
+    // Preserve the recovery record until Phrase verifies both the target and its state.
+    const restored=await rpc('restoreTarget',{before:current,text:original.target,confirmed:original.confirmed});
+    if (attached!==tab) return;
+    if (!C.same({...current,target:original.target,confirmed:original.confirmed},restored)
+      || restored.position!==current.position) throw Error('Phrase did not verify the restored target.');
+    localStorage.removeItem(key);
+    appliedTargets.delete(original.id);
+    selectedProposals.delete(original.id);
+    proposals=proposals.filter(edit=>edit.id!==original.id);
+    snap.segments=snap.segments.map(row=>row.id===restored.id?restored:row);
+    render();
+    event('Restored the original target and confirmation state for #'+original.id+'.');
+  };
+  if (current.target===entry.last.target || current.target===entry.pending || current.target===original.target) return restore();
+  setQuestion({
+    title:'Restore the earlier target for #'+original.id+'?',
+    detail:`Current in Phrase\n${current.target || '(empty)'}\n\nOriginal\n${original.target || '(empty)'}`,
+    actions:[{label:'Restore original',primary:true,run:restore}],
+  });
+}
+
+function renderChangeHistory() {
+  const prefix=changeKey();
+  if (!prefix) return null;
+  const keys=Object.keys(localStorage).filter(key=>key.startsWith(prefix));
+  if (!keys.length) return null;
+  const details=node('details',undefined,'segcard');
+  details.id='changeHistory';
+  details.open=Boolean($('changeHistory')?.open);
+  details.append(node('summary','Change history'));
+  for (const key of keys) {
+    let entry;
+    try { entry=readChange(key); } catch { continue; }
+    if (!entry) continue;
+    const line=node('div',undefined,'jobline');
+    line.append(node('span','Segment #'+entry.original.id),
+      button('Restore original',()=>restoreOriginal(key)));
+    details.append(line);
+  }
+  details.append(button('Clear history',()=>setQuestion({
+    title:'Clear the saved originals for this job?',
+    detail:'This removes the copies used by Restore original.',
+    actions:[{label:'Clear history',primary:true,run:()=>{
+      if (changeKey()!==prefix) return;
+      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
+      setQuestion(null);
+      showProposals();
+      event('Change history cleared for this job.');
+    }}],
+  })));
+  return details;
+}
+
 function showProposals() {
   const root=$('proposals');
+  const changes=renderChangeHistory();
   root.replaceChildren();
-  if (snap?.nativePhrase && snap.jobStatus==='Accepted' && appliedTargets.size && !applying) {
+  if (snap?.nativePhrase && snap.jobStatus==='Accepted' && canWritePhrase() && appliedTargets.size && !applying) {
     const confirmApplied=button('Confirm applied edits ('+appliedTargets.size+')',()=>reviewPhraseConfirmation([...appliedTargets.values()]));
     confirmApplied.id='confirmAppliedEdits';
     root.append(confirmApplied);
   }
+  if (pendingQAIssue) {
+    const warning=pendingQAIssue;
+    root.append(button('Go to warning in Phrase',()=>goToWarning(warning)));
+  }
+  if (changes) root.append(changes);
   if (!proposals.length) return;
 
   if (proposalIndex>=proposals.length) proposalIndex=0;
@@ -593,8 +705,9 @@ function showProposals() {
     updateBatch=()=>{
       const count=available().length;
       const checked=selectedEdits().length;
-      text(applyAll,'Apply all ('+count+')');
-      text(applySelected,'Apply selected ('+checked+')');
+      const suffix=snap.nativePhrase?' & confirm':'';
+      text(applyAll,`Apply all${suffix} (${count})`);
+      text(applySelected,`Apply selected${suffix} (${checked})`);
       applyAll.disabled=applying||!count;
       applySelected.disabled=applying||!checked;
     };
@@ -638,10 +751,19 @@ function renderProposal(edit,updateBatch) {
   label.htmlFor=input.id;
   const issue=node('p',undefined,'edit-error');
   issue.setAttribute('role','status');
-  const apply=button(viewAllProposals||proposals.length===1?'Apply':'Apply & next',()=>applyProposals([edit]),'primary');
+  const apply=button(snap.nativePhrase?'Apply & confirm':viewAllProposals||proposals.length===1?'Apply':'Apply & next',
+    ()=>applyProposals([edit]),'primary');
   if (!viewAllProposals) apply.id='applySuggestion';
   const actions=node('div',undefined,'toolbar');
   actions.append(apply);
+  let draftButton;
+  if (snap.nativePhrase) {
+    const options=node('details',undefined,'edit-options');
+    draftButton=button('Apply as draft',()=>applyProposals([edit],true));
+    options.append(node('summary','More'),draftButton);
+    actions.append(options);
+    if (edit.qaIssue) actions.append(button('Show in Phrase',()=>goToWarning(edit.qaIssue)));
+  }
   if (!viewAllProposals && proposals.length>1) {
     const skip=button('Skip',()=>{
       proposalIndex=(proposalIndex+1)%proposals.length;
@@ -656,6 +778,7 @@ function renderProposal(edit,updateBatch) {
     issue.hidden=!problem;
     why.querySelector('.original-suggestion').hidden=edit.target===edit.originalTarget;
     apply.disabled=applying||Boolean(problem);
+    if (draftButton) draftButton.disabled=apply.disabled;
     if (checkbox) checkbox.disabled=apply.disabled;
     updateBatch();
   }
@@ -663,8 +786,9 @@ function renderProposal(edit,updateBatch) {
     edit.target=input.value;
     update();
   };
-  card.append(node('span','Source','sub'),formattedText(edit.before.source,edit.before.sourceTags),
-    node('span','Current target','sub'),formattedText(edit.before.target,edit.before.targetTags,'old'),label,input);
+  if (!edit.qaReview) card.append(node('span','Source','sub'),formattedText(edit.before.source,edit.before.sourceTags),
+    node('span','Current target','sub'),formattedText(edit.before.target,edit.before.targetTags,'old'));
+  card.append(label,input);
   const why=renderProposalReason(edit);
   card.append(why);
   card.append(issue,actions);
@@ -691,11 +815,17 @@ function renderProposalReason(edit) {
   return why;
 }
 
-async function applyProposals(batch) {
+async function applyProposals(batch,asDraft=false) {
   if (!batch.length) throw Error('Choose a proposed edit to apply.');
+  if (snap?.nativePhrase && !canWritePhrase()) throw Error('Sign in before applying Phrase edits.');
   const attached=tab;
   const rev=revision;
-  let verified=0;
+  const written=[];
+  const qaReview=batch.find(edit=>edit.qaReview)?.qaReview;
+  if (qaReview && (await rpc('snapshot')).viewSignature!==qaReview.baseline.view) {
+    throw Error('The Phrase view changed. Run QA again before applying this fix.');
+  }
+  let confirmed=0;
   let issue='';
   applying=true;
   showProposals();
@@ -704,6 +834,7 @@ async function applyProposals(batch) {
       if (revision!==rev || tab!==attached) break;
       event('Applying and checking segment #'+edit.id+'…');
       try {
+        const saved=snap.nativePhrase?rememberOriginal(edit.before,edit.target):null;
         const row=await rpc('update',{before:edit.before,text:edit.target});
         if (tab!==attached) return;
         const expected={...edit.before,target:snap.demo?edit.target.trim():edit.target};
@@ -711,10 +842,14 @@ async function applyProposals(batch) {
           throw Error('The editor response did not confirm the requested target. Inspect the row before retrying.');
         }
         snap.segments=snap.segments.map(item=>item.id===row.id?row:item);
-        if (snap.nativePhrase) appliedTargets.set(row.id,row);
+        if (snap.nativePhrase) {
+          if (qaReview) appliedTargets.delete(row.id);
+          else appliedTargets.set(row.id,row);
+        }
         proposals=proposals.filter(p=>p!==edit);
         selectedProposals.delete(edit.id);
-        verified++;
+        written.push(row);
+        if (saved) localStorage.setItem(saved.key,JSON.stringify({original:saved.original,last:row}));
       } catch (error) {
         if (tab!==attached) return;
         if (revision!==rev && error.message==='Stopped before applying this target.') break;
@@ -724,14 +859,36 @@ async function applyProposals(batch) {
         break;
       }
     }
+    if (snap?.nativePhrase && written.length && tab===attached && rev===revision) {
+      let ready=written;
+      if (qaReview) {
+        try {
+          const check=await verifyQAFixes(qaReview,written);
+          ready=check.safe;
+          if (check.reason) issue=[issue,check.reason].filter(Boolean).join(' ');
+        } catch (error) {
+          ready=[];
+          issue=[issue,error.message].filter(Boolean).join(' ');
+        }
+        if (tab===attached && rev===revision) {
+          for (const row of ready) appliedTargets.set(row.id,row);
+        }
+      }
+      if (!asDraft && ready.length && tab===attached && rev===revision) {
+        const result=await confirmPhraseSegments(ready,attached,rev,false);
+        confirmed=result?.verified??0;
+        if (result?.problem) issue=[issue,result.problem].filter(Boolean).join(' ');
+      }
+    }
   } finally {
     applying=false;
     if (tab===attached) render();
   }
   if (tab!==attached) return;
-  const result='Verified '+verified+' of '+batch.length+' requested edits in the editor.';
+  const result='Verified '+written.length+' of '+batch.length+' requested edits in the editor.'
+    +(snap.nativePhrase&&!asDraft?` Confirmed ${confirmed} of ${written.length} written targets.`:'');
   event(result+(issue?' '+issue:revision!==rev?' Batch stopped.':''));
-  return {verified, issue, stopped:revision!==rev};
+  return {verified:written.length, confirmed, issue, stopped:revision!==rev};
 }
 async function confirmDemo() {
   if (!snap?.demo) throw Error('Select segments in the Phrase job to confirm them.');
@@ -764,6 +921,7 @@ function reviewSelected() {
 
 function reviewPhraseConfirmation(rows,onVerified) {
   if (!snap?.nativePhrase || snap.jobStatus!=='Accepted') throw Error('Open an accepted Phrase job to confirm segments.');
+  if (!canWritePhrase()) throw Error('Sign in before confirming Phrase segments.');
   if (!rows.length) throw Error('Choose segments in the Segments tab or apply an edit first.');
   const unavailable=rows.find(row=>!C.phraseConfirmable(row,snap.jobStatus));
   if (unavailable) throw Error('Choose an unlocked, unconfirmed target for segment #'+unavailable.id+'.');
@@ -776,12 +934,12 @@ function reviewPhraseConfirmation(rows,onVerified) {
     detail:`Segments ${names}${extra}. Phrase applies the project’s translation memory and repetition settings.`,
     actions:[{label:'Confirm segments',primary:true,run:async()=>{
       const result=await confirmPhraseSegments(rows,attached,rev);
-      if (result) onVerified?.(result);
+      if (result) onVerified?.(result.report);
     }}],
   });
 }
 
-async function confirmPhraseSegments(rows,attached,rev) {
+async function confirmPhraseSegments(rows,attached,rev,announce=true) {
   if (tab!==attached || revision!==rev) return;
   setQuestion(null);
   let verified=0;
@@ -809,18 +967,20 @@ async function confirmPhraseSegments(rows,attached,rev) {
     }
   }
   if (tab!==attached) return;
-  render();
   const report=`Verified ${verified} of ${rows.length} segment confirmations.`
     +(problem || (revision!==rev?' Batch stopped.':''));
-  event(report);
-  bubble('assistant',report);
-  return report;
+  if (announce) {
+    render();
+    event(report);
+    bubble('assistant',report);
+  }
+  return {verified,problem:problem.trim(),report};
 }
-async function loadQA(run,showResults=true) {
+async function loadDemoQA(run) {
   if (run) event('Running QA in the editor…');
   const q=await rpc(run?'runQA':'qa');
   renderQA(q);
-  if (showResults) toggle('qa');
+  toggle('qa');
   event(q.ready===false?'Run Phrase QA to load results.':'QA list loaded.');
   return q;
 }
@@ -828,7 +988,6 @@ function renderQA(q) {
   const root=$('issues');
   root.replaceChildren();
   $('moreQA').hidden=!q.more;
-  $('previewQAFixes').hidden=!snap?.nativePhrase || !previewTask() || !q.issues.some(issue=>issue.id&&!issue.ignored);
   if(q.ready===false){text($('qaStatus'),'Run QA to load results.');return;}
   const count=q.listed>q.issues.length?`${q.issues.length} of ${q.listed}`:q.issues.length;
   text($('qaStatus'),`${count} listed issue(s)${q.more?' · More warnings available':q.done?' · All demo warnings loaded':''}`);
@@ -840,34 +999,89 @@ function renderQA(q) {
       const nav=button('Go to issue',async()=>{const r=await rpc('qaClick',issue);renderQA(r);await refresh();selected=new Set([issue.id]);render();event('Navigated to demo issue.');});
       const ignore=button('Ignore…',async()=>{const reason=window.prompt('Why is this warning a false positive?');if(!reason)return;const r=await rpc('qaClick',{...issue,ignore:true,reason});renderQA(r);bubble('assistant',`Ignored demo warning on #${issue.id}. Justification: ${reason}`);event('QA ignore action applied.');});
       card.append(nav,ignore);
-    }else if(snap?.nativePhrase&&issue.id){
-      card.append(button('Go to segment',async()=>{
-        renderQA(await rpc('qaClick',issue));
-        event('Opened segment #'+issue.id+' in Phrase.');
-      }));
     }
     root.append(card);
   }
 }
 
-async function previewQAFixes() {
-  if (!snap?.nativePhrase || !previewTask()) throw Error('Open an editable Phrase job with a recognized workflow.');
+const substantiveQA=issue=>!issue.ignored && !/^(?:(?:segments?\s+)?not confirmed|unconfirmed(?:\s+segments?)?)$/i.test(issue.type??issue.message);
+const warningKey=issue=>JSON.stringify([issue.id,issue.type??'',issue.message]);
+
+async function goToWarning(expected) {
+  const current=(await rpc('qa')).issues.find(issue=>warningKey(issue)===warningKey(expected) && !issue.ignored);
+  if (!current) throw Error('Phrase has refreshed the warnings. Run QA again to review the current results.');
+  await rpc('qaClick',current);
+  event('Opened segment #'+current.id+' in Phrase.');
+}
+
+async function collectPhraseQA() {
+  const attached=tab;
   const rev=revision;
-  const qa=await rpc('qa');
+  const start=await rpc('snapshot');
+  event('Running QA in Phrase…');
+  let results=await rpc('runQA');
+  while (results.more) {
+    if (attached!==tab || rev!==revision) throw Error('QA review stopped.');
+    const next=await rpc('qaMore');
+    if (next.issues.length<=results.issues.length) throw Error('Phrase did not load the remaining warnings.');
+    results=next;
+  }
+  const live=await rpc('snapshot');
+  if (attached!==tab || rev!==revision) throw Error('QA review stopped.');
+  if (!results.ready || results.issues.length!==results.listed || live.viewSignature!==start.viewSignature) {
+    throw Error('Phrase did not return a complete QA scan for this view.');
+  }
+  return {...results,view:live.viewSignature};
+}
+
+async function verifyQAFixes(review,written) {
+  const verified=await collectPhraseQA();
+  if (review.baseline.view!==verified.view) throw Error('The Phrase view changed. Review the saved targets before confirming.');
+  const previous=new Map();
+  for (const warning of review.baseline.issues.filter(substantiveQA)) {
+    const key=warningKey(warning);
+    previous.set(key,(previous.get(key)??0)+1);
+  }
+  const open=verified.issues.filter(substantiveQA);
+  const introduced=open.find(warning=>{
+    const key=warningKey(warning);
+    const count=previous.get(key)??0;
+    previous.set(key,count-1);
+    return !count;
+  });
+  const affected=new Set(written.map(row=>row.id));
+  const unresolved=open.find(warning=>affected.has(warning.id));
+  pendingQAIssue=[introduced,unresolved].find(warning=>warning?.id)??null;
+  if (introduced) return {safe:[],reason:'Phrase found a new issue. Review it before confirming this batch.'};
+  review.baseline=verified;
+  const blocked=new Set(open.map(warning=>warning.id));
+  return {safe:written.filter(row=>!blocked.has(row.id)),reason:unresolved?'Review the remaining warning in Phrase.':''};
+}
+
+async function runPhraseQA(onRead) {
+  if (snap?.demo) return loadDemoQA(true);
+  if (!snap?.nativePhrase) throw Error('Attach the Phrase job before running QA.');
+  const rev=revision;
+  const qa=await collectPhraseQA();
+  onRead?.('Ran native QA in Phrase.');
+  const warnings=qa.issues.filter(issue=>issue.id && substantiveQA(issue));
+  pendingQAIssue=warnings[0]??null;
   if (revision!==rev) return;
-  const warnings=qa.issues.filter(issue=>issue.id && !issue.ignored);
-  if (!warnings.length) throw Error('Run Phrase QA to find warnings to review.');
   await validateChatContext();
   if (revision!==rev) return;
   const ids=new Set(warnings.map(issue=>issue.id));
   if ([...ids].some(id=>!snap.segments.some(row=>row.id===id)) && snap.coverage==='mounted') await scanView(false);
   if (revision!==rev) return;
   const rows=snap.segments.filter(row=>ids.has(row.id) && draftable(row));
-  if (!rows.length) throw Error('The listed warnings have no editable plain-text targets in this view. Open a warning in Phrase to review it.');
   toggle('chat');
+  if (!rows.length || !previewTask()) {
+    showProposals();
+    event(warnings.length?'Review the remaining warnings in Phrase.':'QA rerun complete in Phrase.');
+    return;
+  }
   return choosePreviewScope(
-    'Review the listed Phrase QA warnings in the assigned workflow. Propose justified text corrections where possible. Explain false positives and warnings that need manual attention.',
-    rows,'api',warnings,
+    'Review the supplied native Phrase QA warnings. Propose justified target corrections and use Why for the explanation. Keep the warning list in Phrase. Mention any decision that needs attention. Never ignore a warning.',
+    rows,'api',warnings,{baseline:qa},
   );
 }
 
@@ -996,14 +1210,17 @@ function authorizeAI(plan) {
   if (plan.revision!==revision) return;
   if (!backendConnection) {
     if (managed) {
-      setQuestion({title:'Sign in to CAT Bridge',detail:'Use your Google account or email to access the managed AI service.',
-        actions:[{label:'Sign in',primary:true,run:async()=>{await signIn();return authorizeAI(plan);}}]});
+      const continueWith=async provider=>{await signIn(provider);return authorizeAI(plan);};
+      setQuestion({title:'Sign in to CAT Bridge',detail:'Sign in to use AI on this job.',
+        actions:[{label:'Continue with Google',primary:true,run:()=>continueWith('google')},
+          {label:'Use email',run:()=>continueWith('email')}]});
       return;
     }
     askForPairing(plan);
     return;
   }
   if (!backendConnection.apiConfigured) {
+    if (managed) throw Error('The CAT Bridge service has not enabled AI for this build.');
     askForApiKey(plan);
     return;
   }
@@ -1063,14 +1280,8 @@ async function executeEditorAction(action,plan) {
       }
       return reviewPhraseConfirmation(rows,result=>{if (current()) remember(result);});
     }
-    case 'run_phrase_qa': {
-      const result=await loadQA(true,false);
-      if (!result.ready) throw Error('Phrase did not verify the QA results.');
-      const count=result.listed??result.issues.length;
-      report=`Ran QA in Phrase. It listed ${count} ${count===1?'finding':'findings'}.`
-        +(result.more?' Open QA to load more findings.':' Open the QA tab for details.');
-      break;
-    }
+    case 'run_phrase_qa':
+      return runPhraseQA(result=>{if (current()) remember(result);});
     default:
       throw Error('CAT Bridge does not support that editor action.');
   }
@@ -1080,8 +1291,9 @@ async function executeEditorAction(action,plan) {
   bubble('assistant',report);
 }
 
-async function beginRequest(message,rows,mode,{warnings,automatic,chat=false,reviewLimitExceeded=false}={}) {
+async function beginRequest(message,rows,mode,{warnings,qaReview,automatic,chat=false,reviewLimitExceeded=false}={}) {
   const plan=makeRequest(message,rows,mode,warnings);
+  plan.qaReview=qaReview;
   if (automatic) {
     plan.automatic=automatic;
     plan.data.automatic=true;
@@ -1105,16 +1317,16 @@ async function beginRequest(message,rows,mode,{warnings,automatic,chat=false,rev
   return authorizeAI(plan);
 }
 
-function choosePreviewScope(message,rows,mode,warnings) {
+function choosePreviewScope(message,rows,mode,warnings,qaReview) {
   const picked=warnings?[]:rows.filter(row=>selected.has(row.id));
-  const request=list=>beginRequest(message,list,mode,{warnings});
+  const request=list=>beginRequest(message,list,mode,{warnings,qaReview});
   const toProcess=picked.length?picked:rows;
   if (!warnings && selected.size && !picked.length) throw Error('The selection has no editable segments. Change the selection in Segments.');
   if (!toProcess.length) throw Error('No editable segments in the current results. Scan the editor view or review the Segments tab.');
-  if (!warnings && snap.nativePhrase && $('editReviewMode').value==='automatic') {
-    return beginRequest(message,toProcess.slice(0,30),mode,{warnings,automatic:{
+  if (snap.nativePhrase && $('editReviewMode').value==='automatic') {
+    return beginRequest(message,toProcess.slice(0,30),mode,{warnings,qaReview,automatic:{
       message, pending:toProcess.slice(30), total:toProcess.length, verified:0,
-      scope:snap.viewSignature, started:false,
+      scope:snap.viewSignature, started:false, warnings, qaReview,
     }});
   }
   if (mode==='mock' || (!picked.length && rows.length<=30) || (picked.length===rows.length && rows.length<=30)) {
@@ -1167,9 +1379,7 @@ async function send(preview=false) {
   }
   if (/^(?:(?:run|start) )?(?:(?:basic )?discovery|discover)$/.test(command)) return runDiscovery();
   if (/^(run|start) (?:(?:native|phrase) )?(qa|quality assurance)$/.test(command)) {
-    const q=await loadQA(true);
-    bubble('assistant',`QA found ${q.listed??q.issues.length} listed issues. ${q.more?'Show more in the QA tab for the remaining warnings.':'Review them in the QA tab.'}`);
-    return;
+    return runPhraseQA();
   }
   if (snap.demo && /^confirm all( segments)?$/.test(command)) return confirmDemo();
   if (/^confirm (?:the )?selected(?: segments)?$/.test(command)) {
@@ -1232,7 +1442,7 @@ async function executeRequest(plan) {
     }
   }
   setQuestion(null);
-  if (!plan.automatic?.started || data.message!==plan.automatic.message) bubble('user',data.message);
+  if (!plan.qaReview && (!plan.automatic?.started || data.message!==plan.automatic.message)) bubble('user',data.message);
   abort=new AbortController();
   event('Processing '+rows.length+' segment(s)…');
   let response;
@@ -1253,7 +1463,7 @@ async function executeRequest(plan) {
       event(error.message);
       return;
     }
-    if (api && ['api_key_missing','api_key_invalid'].includes(error.code)) {
+    if (api && !managed && ['api_key_missing','api_key_invalid'].includes(error.code)) {
       if (backendConnection) backendConnection={...backendConnection,apiConfigured:false};
       text($('backendState'),'Connected · check API key');
       askForApiKey(plan,error.message);
@@ -1291,6 +1501,11 @@ async function executeRequest(plan) {
       const candidate={id:proposal.id,before,target:proposal.target,originalTarget:proposal.target,
         reason:proposal.reason,evidence:Array.isArray(proposal.evidence)?proposal.evidence:[],
         supported:proposal.automatic===true};
+      if (plan.qaReview) {
+        candidate.qaReview=plan.qaReview;
+        candidate.qaIssue=plan.qaReview.baseline.issues.find(warning=>warning.id===proposal.id && substantiveQA(warning));
+        if (!candidate.qaIssue) continue;
+      }
       if (!canApplyProposal(candidate)) continue;
       proposals.push(candidate);
       seen.add(proposal.id);
@@ -1315,17 +1530,17 @@ async function finishAutomaticBatch(plan) {
     verified+=result.verified;
   }
   if (sequence.pending.length) {
-    const next=makeRequest(sequence.message,sequence.pending.slice(0,30),'api');
+    const next=makeRequest(sequence.message,sequence.pending.slice(0,30),'api',sequence.warnings);
+    next.qaReview=sequence.qaReview;
     next.data.automatic=true;
     next.automatic={...sequence,verified,pending:sequence.pending.slice(30),started:true};
     return executeRequest(next);
   }
-  const result=await loadQA(true);
-  if (plan.revision!==revision || tab!==attached) return;
-  const checked=sequence.total===1?'segment':'segments';
-  const edits=verified===1?'edit':'edits';
-  const findings=result.listed??result.issues.length;
-  event(`Checked ${sequence.total} eligible ${checked}, verified ${verified} ${edits} and ran Phrase QA. ${findings} QA ${findings===1?'finding':'findings'}.`);
+  if (sequence.qaReview) {
+    event(`Verified ${verified} QA fixes in Phrase.`);
+    return;
+  }
+  return runPhraseQA();
 }
 
 set('attach',attach);
@@ -1356,7 +1571,8 @@ $('questionInput').onkeydown=key=>{
 set('connect',connectBackend);
 set('configureAI',()=>configureAI($('apiKey')));
 set('testAI',testAI);
-set('signInAccount',signIn);
+set('signInAccount',()=>signIn('google'));
+set('signInEmail',()=>signIn('email'));
 set('signOutAccount',async()=>{
   await account.signOut();
   backendConnection=null;
@@ -1367,7 +1583,8 @@ set('signOutAccount',async()=>{
   setQuestion(null);
   $('messages').replaceChildren();
   $('references').value='';
-  sourcePanel.render();
+  pendingQAIssue=null;
+  render();
   renderAiTerms();
   await renderAccount();
   event('Signed out of CAT Bridge.');
@@ -1379,7 +1596,7 @@ set('revokeAiTerms',()=>{
   event('AI permission revoked.');
 });
 set('previewTask',()=>send(true));
-set('qaTask',()=>loadQA(true));
+set('qaTask',()=>runPhraseQA());
 set('send',send);
 set('clearChat',async()=>{history=[];clearProposals();showProposals();$('messages').replaceChildren();event('Chat cleared.');});
 set('selectEligible',async()=>{selected=new Set(snap?.segments.filter(snap.nativePhrase?draftable:eligible).map(s=>s.id)||[]);render();});
@@ -1387,10 +1604,9 @@ set('selectNone',async()=>{selected.clear();render();});
 set('filter',async()=>{snap=await rpc('filter',{source:$('sourceFilter').value,target:$('targetFilter').value});render();event('Demo filters applied.');});
 set('clearFilter',async()=>{snap=await rpc('filter',{clear:true});render();event('Filters cleared.');});
 set('confirmSelection',reviewSelected);
-set('runQA',()=>loadQA(true));
-set('readQA',()=>loadQA(false));
+set('runQA',()=>loadDemoQA(true));
+set('readQA',()=>loadDemoQA(false));
 set('moreQA',async()=>{renderQA(await rpc('qaMore'));event('More QA warnings loaded.');});
-set('previewQAFixes',previewQAFixes);
 set('diagnose',async()=>{report=await rpc('diagnostic');$('diagnostics').hidden=false;text($('diagnostics'),JSON.stringify(report,null,2));$('downloadReport').disabled=false;event('Diagnostic generated. Review before sharing.');});
 set('downloadReport',async()=>{if(!report)return;const u=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='catbridge-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});
 set('pick',async()=>{event('Click an element in the editor within 25 seconds; Esc cancels.');const r=await rpc('pick');$('diagnostics').hidden=false;text($('diagnostics'),JSON.stringify(r,null,2));event('Element inspection returned.');});
@@ -1418,6 +1634,7 @@ renderAccount().then(async()=>{
   if (managed && await account.session()) {
     backendConnection=await request('/pair',{},AbortSignal.timeout(8000));
     renderAiTerms();
+    render();
   }
 }).catch(()=>{});
 chrome.tabs.query({active:true,currentWindow:true}).then(([active])=>{

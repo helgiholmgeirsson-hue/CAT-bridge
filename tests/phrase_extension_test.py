@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 JOB_URL = 'https://cloud.memsource.com/web/job/Job99/translate'
 EDITOR_URL = 'https://editor.memsource.com/twe/translation/job/Project1:Job99'
 REFERENCE = 'Prefer everyday words in notices.'
+ORIGINAL_TARGET = ' Præcis luft\u00a0her. '
 EDITED_TARGET = ' Gennemset dansk tekst\u00a0her. '
+QA_TARGET = 'Færdig måltekst.'
 CONFIRM_COMMAND = 'Could you confirm the target we just put into Phrase?'
 QA_COMMAND = 'Please check what the editor’s built-in quality checks flag now.'
 REVEAL_COMMAND = 'Show me where segment 1 is in the Phrase editor.'
@@ -44,11 +46,19 @@ def fixture_model(messages, tools):
             return tool_call('open_phrase_segment', {'id': '1'})
         assert any('Verified 1 of 1 segment confirmations' in entry['assistant'] for entry in context['history'])
         return tool_call('run_phrase_qa', {})
+    if context['qaWarnings']:
+        assert [row['id'] for row in context['segments']] == ['7']
+        warning, = context['qaWarnings']
+        assert warning['message'] in ('Empty target', 'Spelling')
+        return {'answer': '', 'proposals': [{
+            'id': '7', 'target': QA_TARGET, 'reason': 'Provide the complete Danish target.',
+            'evidence': [{'kind': 'qa', 'excerpt': warning['message']}],
+        }]}
     if 'Automatic editing is requested.' in system:
         assert discovery['mode'] == 'basic' and discovery['references'] is None
         assert [row['id'] for row in context['segments']] == ['7']
         return {'answer': 'One justified correction.', 'proposals': [{
-            'id': '7', 'target': 'Færdig måltekst.', 'reason': 'Fills a missing target.', 'automatic': True,
+            'id': '7', 'target': QA_TARGET, 'reason': 'Fills a missing target.', 'automatic': True,
             'evidence': [{'kind': 'source', 'excerpt': 'Example source 7'}],
         }]}
     assert discovery['mode'] == 'full'
@@ -102,7 +112,7 @@ def install_fixture_routes(context, capture=False):
     </style>''' if capture else ''
     editor_html = f'''<!doctype html>{appearance}<body><script>{fixture_script}
     const fixture=mountPhraseFixture({{count:7,persist:true,cat:true}});
-    mountFixtureQA(fixture.scroller);
+    mountFixtureQA(fixture.scroller, true);
     </script>'''
     shell_html = f'''<!doctype html><title>Practice job</title>
     <iframe src="{EDITOR_URL}" style="width:100%;height:90vh;border:0"></iframe>'''
@@ -209,10 +219,22 @@ def run_in_chromium(token):
             first = editor.locator('.twe_segment[data-position="0"]')
             job.bring_to_front()
             panel_click(panel.locator('#applySuggestion'))
-            expect(panel.locator('#event')).to_contain_text('Verified 1 of 1 requested edits')
+            expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1 written targets.')
             assert first.locator('.twe_target .te_text_container').text_content() == EDITED_TARGET
+            expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            panel_click(panel.locator('#changeHistory summary'))
+            panel_click(panel.get_by_role('button', name='Restore original', exact=True))
+            expect(panel.locator('#event')).to_have_text('Restored the original target and confirmation state for #1.')
+            assert first.locator('.twe_target .te_text_container').text_content() == ORIGINAL_TARGET
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
 
+            panel_click(panel.locator('#previewTask'))
+            expect(panel.locator('#proposalTarget1')).to_have_value('En enkel dansk tekst.')
+            panel.locator('#proposalTarget1').fill(EDITED_TARGET)
+            panel_click(panel.locator('.edit-options summary'))
+            panel_click(panel.get_by_role('button', name='Apply as draft', exact=True))
+            expect(panel.locator('#event')).to_contain_text('Verified 1 of 1 requested edits')
+            expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
             send(CONFIRM_COMMAND)
             expect(panel.locator('#questionTitle')).to_have_text('Confirm 1 Phrase segment?')
             expect(panel.locator('#questionDetail')).to_contain_text('#1')
@@ -226,11 +248,23 @@ def run_in_chromium(token):
             send(REVEAL_COMMAND)
             expect(panel.locator('#event')).to_contain_text('Revealed segment #1 in Phrase.')
             send(QA_COMMAND)
-            expect(panel.locator('#event')).to_contain_text('Ran QA in Phrase. It listed 2 findings.')
+            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET)
             expect(editor.locator('#qa-results-table')).to_be_visible()
+            expect(panel.locator('[data-tab="qa"]')).to_be_hidden()
+            expect(panel.locator('#issues')).to_be_empty()
             record('03-native-qa')
-            panel_click(panel.locator('[data-tab="qa"]'))
-            expect(panel.locator('#qaStatus')).to_contain_text('2 listed issue(s)')
+            seventh = editor.locator('.twe_segment[data-position="6"]')
+            panel.locator('#proposalTarget7').fill('Test typo.')
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#event')).to_contain_text('Phrase found a new issue.')
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Test typo.')
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET)
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1 written targets.')
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            expect(editor.locator('#qa-results-table .seq-no', has_text='7')).to_have_count(0)
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
 
             job.close()
@@ -246,16 +280,22 @@ def run_in_chromium(token):
             panel_click(panel.locator('#attach'))
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
-            expect(panel.locator('#confirmed')).to_have_text('2')
+            expect(panel.locator('#confirmed')).to_have_text('3')
             panel_click(panel.locator('[data-tab="chat"]'))
+            panel_click(panel.locator('#changeHistory summary'))
+            seventh = editor.locator('.twe_segment[data-position="6"]')
+            panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
+                        .get_by_role('button', name='Restore original'))
+            expect(panel.locator('#event')).to_contain_text('Restored the original target and confirmation state for #7.')
+            expect(seventh.locator('.twe_target .te_text_container')).to_be_empty()
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
             panel.locator('#editReviewMode').select_option('automatic')
             expect(panel.locator('#previewTask')).to_have_text('Start automatic editing')
             reopened.bring_to_front()
             panel_click(panel.locator('#previewTask'))
-            expect(panel.locator('#event')).to_contain_text('verified 1 edit and ran Phrase QA')
-            seventh = editor.locator('.twe_segment[data-position="6"]')
-            expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Færdig måltekst.')
-            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
+            expect(panel.locator('#event')).to_contain_text('Review the remaining warnings in Phrase.')
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text(QA_TARGET)
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
         finally:
             context.close()
