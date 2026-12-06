@@ -89,6 +89,21 @@ nav button { padding: 8px 4px; }
 #runSummary li { margin: 4px 0; overflow-wrap: anywhere; }
 .evidence-link { color: #11604a; font-weight: 600; }
 #startScopeHelp { min-height: 2.6em; }
+#editorForegroundHint { margin: 3px 0 0; }
+#chatHistory summary { cursor: pointer; color: var(--muted); font-size: 11px; }
+#messages { max-height: min(18dvh, 105px); overflow: auto; overscroll-behavior: contain; }
+.composer textarea { min-height: 32px; height: 32px; }
+.composer:focus-within textarea { height: min(10dvh, 62px); }
+#previewTask[aria-busy="true"] { opacity: 1; cursor: progress; }
+#previewTask[aria-busy="true"]::before {
+  content: ""; display: inline-block; vertical-align: -.16em; margin-right: .55em;
+  width: .9em; height: .9em; border: 2px solid #ffffff70; border-top-color: white;
+  border-radius: 50%; animation: review-spin .8s linear infinite;
+}
+@keyframes review-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #previewTask[aria-busy="true"]::before { animation: none; } }
+#assignmentChoices button, #privateReferences a { display: block; margin: .4rem 0; }
+#startSourceAccess select, #settingsSourceAccess select, #discoverySourceAccess select { margin: 0 .4rem .4rem 0; width: auto; }
 :root { --blue: #11604a; --muted: #526760; --paper: #f2f6f3; --line: #cddbd4; }
 .brand .logo, button.primary { background: #11604a; color: white; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

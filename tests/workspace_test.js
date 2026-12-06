@@ -8,6 +8,9 @@ function mockWorkspace() {
   const tokenRequests = [];
   let authorize;
   let badState = false;
+  let googleEmail = 'translator@example.test';
+  let ambiguousMail = false;
+  let allowDrive = true;
   const bytes = value => btoa(Array.from(new TextEncoder().encode(value), char => String.fromCharCode(char)).join(''));
   const json = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
   const reply = 'To verify the fixture, this data stays within the test.';
@@ -15,12 +18,21 @@ function mockWorkspace() {
     id: 'matched', threadId: 'thread1', internalDate: '100', payload: {
       mimeType: 'multipart/mixed', headers: [{name: 'Subject', value: 'Assignment • Winter layers'},
         {name: 'From', value: 'Automated <no-reply@example.test>'}, {name: 'Reply-To', value: 'Mia <mia@example.test>'}],
-      parts: [{mimeType: 'text/plain', body: {data: bytes('Phrase job Job冬?\nhttps://cloud.memsource.com/web/job/Job123456/translate\nDeadline: 10 Dec at 14:00 CET\nhttps://drive.google.com/drive/folders/FolderExample123\nhttps://brand.example/da/collections')}} ,
+      parts: [{mimeType: 'text/plain', body: {data: bytes('Phrase job Job冬?\nhttps://cloud.memsource.com/web/job/Job123456/translate\nDeadline: 10 Dec at 14:00 CET\nhttps://drive.google.com/drive/folders/OldFolderExample123\nhttps://brand.example/da/collections')}} ,
         {mimeType: 'text/plain', filename: 'Instructions.txt', body: {size: 85, attachmentId: 'attachment1'}}],
     },
   };
+  function followUp(id, date, text, labelIds = []) {
+    return {id, threadId:'thread1', internalDate:String(date), labelIds, payload:{mimeType:'text/plain',
+      headers:[{name:'Subject',value:'Re: Assignment • Winter layers'}, {name:'From',value:'Mia <mia@example.test>'}],
+      body:{data:bytes(text)}}};
+  }
+  const followup = followUp('updated',300,'The new deadline is 12 Dec at 17:00 CET.\nUse this folder instead: https://drive.google.com/drive/folders/FolderExample123?resourcekey=SharedFixtureKey\nSee also https://workroom.sharepoint.com/sites/fixture\n\nOn Tuesday, Mia wrote:\nDeadline: 10 Dec at 14:00 CET');
+  const asking = followUp('query',360,'Could the deadline move to 14 Dec?');
+  const otherJob = followUp('other',400,'Another project: https://cloud.memsource.com/web/job/Other123456/translate\nDeadline: 26 Dec');
+  const sent = followUp('outgoing',350,'Deadline: 29 Dec', ['SENT']);
   globalThis.chrome = {identity: {
-    async getAuthToken({interactive, scopes}) { tokenRequests.push({interactive, scopes}); return {token: 'fixture-google-token', grantedScopes: scopes}; },
+    async getAuthToken({interactive, scopes}) { tokenRequests.push({interactive, scopes}); return {token: 'fixture-google-token', grantedScopes: scopes.filter(s => allowDrive || !s.includes('drive.readonly'))}; },
     getRedirectURL: path => 'https://extension-fixture.chromiumapp.org/' + path,
     async launchWebAuthFlow({url}) {
       authorize = new URL(url);
@@ -48,9 +60,12 @@ function mockWorkspace() {
     }
     if (options.headers.Authorization !== 'Bearer fixture-google-token') throw Error('Google calls require the scoped fixture token.');
     if (url.hostname === 'gmail.googleapis.com') {
+      if (url.pathname.endsWith('/profile')) return json({emailAddress:googleEmail});
+      if (url.pathname.endsWith('/threads/thread1')) return json({id:'thread1', messages:[otherJob, asking, message, followup, sent]});
+      if (url.pathname.endsWith('/second')) return json({...message,id:'second',threadId:'thread2'});
       if (url.pathname.endsWith('/messages')) {
         if (!url.searchParams.get('q').includes('Job123456')) throw Error('Scope the search to the job.');
-        return json({messages: [{id: 'unrelated'}, {id: 'matched'}]});
+        return json({messages: [{id:'unrelated'}, {id:'matched'}, ...(ambiguousMail ? [{id:'second'}] : [])]});
       }
       if (url.pathname.endsWith('/unrelated')) return json({id: 'unrelated', threadId: 'junk', internalDate: '200', payload: {
         headers: [{name: 'Subject', value: 'Unrelated newsletter'}], body: {data: bytes('Latest news')}, mimeType: 'text/plain',
@@ -59,6 +74,8 @@ function mockWorkspace() {
       if (url.pathname.endsWith('/matched/attachments/attachment1')) return json({data: bytes('Use natural Danish in campaign copy.')});
     }
     if (url.hostname === 'www.googleapis.com') {
+      if (url.pathname.endsWith('/about')) return json({user:{emailAddress:googleEmail}});
+      if (url.pathname.endsWith('/files/FolderExample123') && options.headers['X-Goog-Drive-Resource-Keys'] !== 'FolderExample123/SharedFixtureKey') throw Error('Missing reference-folder resource key.');
       if (url.pathname.endsWith('/files/FolderExample123')) return json({id: 'FolderExample123', name: 'Project folder', mimeType: 'application/vnd.google-apps.folder'});
       if (url.pathname.endsWith('/files') && url.searchParams.get('q').includes("'FolderExample123' in parents")) {
         return json({files: [{id: 'RelatedFile001', name: 'Brand voice', mimeType: 'application/vnd.google-apps.document',
@@ -70,6 +87,7 @@ function mockWorkspace() {
   };
   localStorage.removeItem('catbridge.googleSources');
   globalThis.workspaceFixture = {requests, tokenRequests, reply,
+    useEmail: value => { googleEmail = value; }, ambiguous: value => { ambiguousMail = value; }, allowDrive: value => { allowDrive = value; },
     connection() { return authorize?.searchParams.get('connection'); },
     rejectState() { badState = true; }};
 }
@@ -79,17 +97,44 @@ async function testWorkspaceSources() {
   const assert = (condition, message) => { if (!condition) throw Error(message); };
   const abort = new AbortController();
   const job = {jobId: 'Job123456', job: 'Winter Layers-en-da-dk-MTP.mxliff'};
-  await CATWorkspace.connect('mail');
-  await CATWorkspace.connect('drive');
+  CATWorkspace.setOwner('fixture-account');
+  await CATWorkspace.connect('both');
+  assert(!CATWorkspace.grants().length && CATWorkspace.pendingConnection().email === 'translator@example.test', 'Verify the work mailbox before any job search.');
+  CATWorkspace.acceptConnection();
   const found = await CATWorkspace.findEmail(job, abort.signal, CATReferences.readFile);
-  assert(found.contact.address === 'mia@example.test' && found.contact.deadline.includes('14:00 CET'), 'Use the matched message’s reply address and deadline.');
-  assert(found.sources.length === 2 && found.sources[1].text === 'Use natural Danish in campaign copy.', 'Read the matched attachment.');
-  assert(!requests.some(url => url.includes('unrelated/attachments')), 'Unmatched attachments must stay unread.');
+  assert(found.contact.address === 'mia@example.test' && found.contact.deadline.includes('12 Dec at 17:00'), 'Use the latest client deadline, excluding quotations and questions.');
+  const letters = found.sources.filter(s => s.kind === 'assignment');
+  assert(letters.length === 3 && !letters.some(s => s.text.includes('29 Dec') || s.text.includes('26 Dec')), 'Exclude outgoing mail and the next job in the thread.');
+  assert(new Set(letters.map(s => CATReferences.sourceUrl(s.url).href)).size === 3 &&
+    CATReferences.sourceUrl(letters[0].url).hash === '#all/query', 'Citations must open each message.');
+  assert(found.sources.some(s => s.kind === 'attachment' && s.text === 'Use natural Danish in campaign copy.'), 'Read the matched attachment.');
+  assert(!requests.some(url => url.includes('unrelated/attachments')) && !found.links.some(link=>link.includes('OldFolder')), 'Skip obsolete Drive links and unrelated attachments.');
   const drive = await CATWorkspace.findDrive(found.links, job, abort.signal, CATReferences.readFile);
-  assert(drive.sources.length === 1 && drive.sources[0].text === reply && !drive.sources[0].url.includes('?'), 'Read only linked Drive references and sanitize the citation URL.');
-  assert(tokenRequests.map(entry => entry.interactive).join(',') === 'true,true,false,false', 'Reuse the read grants during automatic discovery.');
+  assert(drive.sources.length === 1 && drive.sources[0].text === reply && !drive.sources[0].url.includes('?'), 'Read the linked Drive guide and retain a direct source citation.');
+  const proof = CATReferences.evidence(drive.sources.map((s,i)=>({...s,id:'ref-'+i})), [{source:'winter',target:'vinter'}]);
+  assert(proof[0].passages[0].line === 1 && proof[0].passages[0].text === reply, 'Provide the exact line as review evidence.');
+  assert(tokenRequests.map(entry=>entry.interactive).join(',') === 'true,false,false','Ask for both read grants once.');
+  workspaceFixture.ambiguous(true);
+  const tie = await CATWorkspace.findEmail(job, abort.signal, CATReferences.readFile);
+  assert(tie.choices.length === 2 && !tie.sources.length && !tie.contact, 'A tied assignment waits for a choice.');
+  const selected = await CATWorkspace.findEmail(job, abort.signal, CATReferences.readFile, 'thread1');
+  assert(selected.contact.address === found.contact.address, 'The chosen assignment resumes Discovery.');
+  workspaceFixture.useEmail('other@example.test');
+  const before = requests.filter(url=>url.includes('/messages?')).length;
+  let changedAccount = false;
+  try { await CATWorkspace.findEmail(job, abort.signal, CATReferences.readFile); } catch { changedAccount = true; }
+  assert(changedAccount && requests.filter(url=>url.includes('/messages?')).length === before, 'Block mailbox changes before searching.');
+  CATWorkspace.setOwner('another-cat-account');
+  assert(!CATWorkspace.grants().length, 'CAT Bridge users have separate work-account grants.');
+  CATWorkspace.setOwner('fixture-account');
   await CATWorkspace.disconnect();
-  assert(!CATWorkspace.grants().length, 'Disconnect removes automatic source access.');
+  assert(!CATWorkspace.grants().length, 'Disconnect removes automatic access.');
+  workspaceFixture.allowDrive(false);
+  await CATWorkspace.connect('both');
+  CATWorkspace.acceptConnection();
+  assert(CATWorkspace.grants().join(',') === 'mail','Honor partial Google consent.');
+  assert(CATWorkspace.externalFolder('https://team.sharepoint.com/sites/project') === 'SharePoint', 'Identify private Microsoft references.');
+  await CATWorkspace.disconnect();
 
   await CATAccount.signIn();
   assert(connection() === 'google-oauth2', 'Google is the default managed sign-in connection.');
@@ -106,6 +151,39 @@ async function testWorkspaceSources() {
   try { await CATAccount.signIn(); } catch { rejected = true; }
   assert(rejected && await CATAccount.session() === null, 'Reject callbacks with the wrong state before exchanging the code.');
   return 'Workspace integration passed: matched Gmail, linked Drive, reusable grants, drafts data, and PKCE session handling.';
+}
+
+async function testWorkspacePanel() {
+  const $ = id => document.getElementById(id);
+  const job = {jobId:'Job123456',job:'Winter Layers-en-da-dk-MTP.mxliff',attachment:1};
+  let done = Promise.resolve();
+  const links = [];
+  const panel = CATSourcePanel.create({current:()=>job, editorOnly:()=>false, event:()=>{}, onContextChange:()=>{},
+    guard:fn=>{done=Promise.resolve().then(fn);}, request:async(path,input)=>{
+      if (path !== '/discover-links') throw Error('Unexpected public service.');
+      links.push(...input.links);
+      return {sources:[],issues:[]};
+    }});
+  CATWorkspace.setOwner('panel-fixture');
+  await panel.setMode('full');
+  const button = (root,label) => [...$(root).querySelectorAll('button')].find(b=>b.textContent===label);
+  button('discoverySourceAccess','Connect work account').click();
+  await done;
+  if (!$('discoverySourceAccess').textContent.includes('translator@example.test') || $('referenceSources').children.length) throw Error('Show the Google identity before importing.');
+  workspaceFixture.ambiguous(true);
+  button('discoverySourceAccess','Use this account').click();
+  await done;
+  if ($('assignmentChoices').hidden || $('referenceSources').children.length || !$('assignmentContact').hidden) throw Error('Wait for a thread selection.');
+  $('assignmentChoices').querySelector('button').click();
+  await done;
+  if ($('privateReferences').hidden || links.some(url=>url.includes('sharepoint')) || !links.includes('https://brand.example/da/collections')) throw Error('Private links stay local and company pages are read.');
+  if ($('contactDeadline').querySelector('a')?.hash !== '#all/updated' || !$('contactDeadline').textContent.includes('17:00')) throw Error('Open the latest deadline email.');
+  const sources = [...$('referenceSources').querySelectorAll('a')];
+  if (!sources.some(a=>a.href.includes('docs.google.com')) || !sources.some(a=>a.hash==='#all/updated')) throw Error('Open the exact Drive file and follow-up.');
+  button('settingsSourceAccess','Disconnect Google sources').click();
+  await done;
+  if ($('referenceSources').children.length || !$('privateReferences').hidden || !$('assignmentContact').hidden) throw Error('Disconnect clears connected findings.');
+  return 'Full Discovery panel passed: account picker, thread choice, private links, source citations and disconnect.';
 }
 
 function mockManagedPanel() {
@@ -194,17 +272,21 @@ async function testManagedPanel() {
   if (!el('localAISetup').hidden || el('managedAccount').hidden) throw Error('Managed Settings should omit local key fields.');
 
   el('modeChoices').querySelector('[data-mode="each"]').click();
-  await wait(() => managedFixture.requests === 1 && !!el('proposalTarget1') && !el('previewTask').disabled, 'Use managed AI after accepting the terms');
+  await wait(() => managedFixture.requests === 1 && el('questionTitle').textContent.includes('need no edits') && !el('previewTask').disabled, 'Group unchanged targets after review');
+  if (el('proposalTarget1') || el('messages').textContent.includes('Reviewed fixture segments.')) throw Error('Keep no-change rows and duplicate summaries out of review.');
+  [...el('questionChoices').querySelectorAll('button')].find(button=>button.textContent==='Later').click();
+  await wait(() => el('question').hidden && !el('previewTask').disabled, 'Resume after deferring confirmation');
   el('previewTask').click();
-  await wait(() => managedFixture.requests === 2 && !!el('proposalTarget1') && !el('previewTask').disabled, 'Reuse the signed-in account and its consent');
+  if (el('previewTask').getAttribute('aria-busy') !== 'true') throw Error('Preview must indicate progress immediately.');
+  await wait(() => managedFixture.requests === 2 && el('questionTitle').textContent.includes('need no edits') && !el('previewTask').disabled, 'Reuse the signed-in account and its consent');
   managedFixture.activateWebsite();
   await wait(() => !el('send').disabled, 'Keep the previous job while visiting a website');
-  if (scans() !== 1 || !el('messages').textContent.includes('Reviewed fixture segments.')) {
+  if (scans() !== 1 || el('question').hidden || !el('questionTitle').textContent.includes('need no edits')) {
     throw Error('Opening a reference website should preserve the attached job and chat.');
   }
   managedFixture.activateAnotherEditor();
   await wait(() => scans() === 2 && !el('send').disabled, 'Discover the newly active editor automatically');
-  if (el('messages').textContent.includes('Reviewed fixture segments.')) throw Error('A new editor should start a fresh conversation.');
+  if (!el('question').hidden || el('proposalTarget1')) throw Error('A new editor should start a fresh review.');
 
   nav('setup');
   el('signOutAccount').click();

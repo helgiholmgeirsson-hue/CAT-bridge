@@ -506,7 +506,7 @@
       }
     }
 
-    async function discover() {
+    async function discover(visitSegments = true) {
       const view = currentView(doc);
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
       const previousId = activeId();
@@ -540,6 +540,20 @@
         progress.read = base.segments.length;
         if (cancelled) return finish(base, 'Discovery stopped.');
         if (!base.segments.length) return finish(base, base.reason || (view.total ? 'Clear Phrase filters to include the job’s segments.' : ''));
+        if (!visitSegments) {
+          const selected = base.segments.find(row => row.id === previousId);
+          const panel = catPanel();
+          const entry = selected && findInView(view, selected);
+          if (panel && entry && activeId() === selected.id) {
+            const result = await readCat(panel, view, entry);
+            const checked = ['results','empty'].includes(result.state);
+            const noteArea = doc.getElementById('context-note-content');
+            const note = noteArea?.getClientRects().length ? noteArea.innerText.trim().slice(0, 1800) : '';
+            records.push({id:selected.id, source:selected.source, checked, note, matches:result.matches});
+            progress.checked = Number(checked);
+          }
+          return finish(base, base.reason || (progress.checked === base.segments.length ? '' : 'Segments read. Automatic TM and termbase lookups are off.'));
+        }
         progress.phase = 'matches';
         let panel = catPanel();
         if (!panel) {
@@ -557,6 +571,9 @@
         movedSelection = true;
         for (const before of base.segments) {
           if (cancelled) break;
+          if (doc.visibilityState === 'hidden') {
+            return finish(base, 'The Phrase tab was hidden. Keep the editor visible and run Discovery again to finish the match checks.');
+          }
           const {row, element} = await locateSegment(before.id, before.position);
           if (!sameRow(before, row) || !findInView(view, before)) {
             throw Error('A segment changed during Discovery. Run it again for the current job.');
@@ -580,7 +597,7 @@
         return finish(base, reason);
       } finally {
         try {
-          if (movedSelection && !interrupted && currentView(doc).signature === view.signature) {
+          if (movedSelection && !interrupted && doc.visibilityState !== 'hidden' && currentView(doc).signature === view.signature) {
             if (previousId && activeId() !== previousId && anchors.has(previousId)) {
               const entry = await locateSegment(previousId);
               if (!interrupted) activateSource(entry.element);

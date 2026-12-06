@@ -229,6 +229,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
   return {
     canvas, scroller, rows, pastes, blurs, confirmations, populate,
     select(positions) { editorSelection=new Set(positions); populate(); },
+    get catRequests() { return catRequest; },
     get statusClicks() { return statusClicks; },
   };
 }
@@ -244,6 +245,11 @@ async function testPhraseDiscovery() {
     throw Error('Discovery must leave an active target edit alone.');
   }
   document.getElementById('context-note-tab').focus();
+  const requests = fixture.catRequests;
+  const passive = await adapter.discover(false);
+  if (passive.read !== 13 || passive.checked > 1 || passive.complete || fixture.catRequests !== requests) {
+    throw Error('Editor-only row scanning must never open another segment or claim unchecked terminology.');
+  }
   const result = await adapter.discover();
   if (!result.complete || result.checked !== 13 || result.records[12]?.matches[0]?.target !== 'TM target 13') {
     throw Error('Discovery must read and match rows past the viewport: ' + JSON.stringify(result));

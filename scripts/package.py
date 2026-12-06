@@ -44,7 +44,11 @@ def configured_extension(managed=False):
         manifest['host_permissions'] = [host for host in manifest['host_permissions'] if '127.0.0.1' not in host]
         manifest['host_permissions'].extend([api + '/*', issuer + '/*'])
         manifest['permissions'].extend(['identity', 'storage'])
+    pilot_key = (ROOT / 'scripts/pilot-extension-public-key.txt').read_text(encoding='ascii').strip()
+    encoded = os.getenv('CATBRIDGE_EXTENSION_PUBLIC_KEY', '').strip() or (pilot_key if managed else '')
     google = public('GOOGLE_CHROME_CLIENT_ID', r'\d{4,32}-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com')
+    if not google and managed and encoded == pilot_key:
+        google = '1013202490607-a90e66mrrdmrcre8685loiqmim8kqjbe.apps.googleusercontent.com'
     if google:
         config['googleSources'] = True
         manifest['permissions'].append('identity')
@@ -53,9 +57,6 @@ def configured_extension(managed=False):
             'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/drive.readonly',
         ]}
     extension_id = None
-    encoded = os.getenv('CATBRIDGE_EXTENSION_PUBLIC_KEY', '').strip()
-    if managed and not encoded:
-        encoded = (ROOT / 'scripts/pilot-extension-public-key.txt').read_text(encoding='ascii').strip()
     if encoded:
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
         der = base64.b64decode(encoded, validate=True)

@@ -13,7 +13,7 @@ let tab=null, snap=null, selected=new Set(), proposals=[], report=null, history=
 let workspaceOpen=!managed, basicOnly=false, autoAttachPending=false;
 let draft=null, pageIndex=0;
 let question=null, backendConnection=null;
-let discovery=null, discoveryRunning=false;
+let discovery=null, discoveryRunning=false, previewPending=false;
 let pendingQAIssue=null;
 const selectedProposals=new Set();
 const appliedTargets=new Map();
@@ -41,7 +41,13 @@ const text=(el,v)=>el.textContent=String(v??'');
 function node(tag,v,cls){const e=document.createElement(tag);if(v!==undefined)text(e,v);if(cls)e.className=cls;return e;}
 function button(label,fn,cls){const b=node('button',label,cls);b.onclick=()=>guard(fn);return b;}
 function event(s){text($('event'),s);}
-function bubble(role,s){const e=node('div',s,'bubble '+role);$('messages').append(e);e.scrollIntoView({block:'end'});}
+function bubble(role,s) {
+  const log=$('messages');
+  log.append(node('div',s,'bubble '+role));
+  $('chatHistory').hidden=false;
+  if (role==='user' || $('composer').contains(document.activeElement)) $('chatHistory').open=true;
+  log.scrollTop=log.scrollHeight;
+}
 function toggle(name) {
   $('toolTray').hidden=name==='chat';
   $('toolTray').scrollTop=0;
@@ -86,6 +92,8 @@ function invalidate() {
   $('downloadReport').disabled=true;
   $('diagnostics').hidden=true;
   $('messages').replaceChildren();
+  $('chatHistory').open=false;
+  $('chatHistory').hidden=true;
   $('references').value='';
   $('issues').replaceChildren();
   $('moreQA').hidden=true;
@@ -122,16 +130,29 @@ async function current() {
   if (tab!==attached || !phraseConnection.matchesTab(attached,live)) throw Error('Tab changed. Reattach.');
   return live;
 }
+const editorOps = new Set(['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick','qaIgnoreVerified']);
+let editorActions = 0;
+function foregroundHint(active = true) {
+  const hint = $('editorForegroundHint');
+  hint.hidden = !editorActions || !snap?.nativePhrase;
+  if (!hint.hidden) text(hint, active ? 'Keep the Phrase tab visible while CAT Bridge works in the editor.'
+    : 'Return to the Phrase tab. Chrome slows work in a hidden editor.');
+}
+
 async function rpc(op, params={}) {
   const t=await current();
-  if (!t.active && ['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick','qaIgnoreVerified'].includes(op)) {
+  const editorAction = editorOps.has(op);
+  if (!t.active && editorAction) {
     throw Error('Switch to the attached editor tab before continuing.');
   }
   let r;
+  if (editorAction) { editorActions++; foregroundHint(); }
   try {
     r=await chrome.tabs.sendMessage(t.id,{cat:true,...params,op,jobId:tab.jobId},tab.target);
   } catch {
     throw Error('Editor connection lost. Reattach the tab.');
+  } finally {
+    if (editorAction) { editorActions--; foregroundHint(); }
   }
   if(!r?.ok)throw Error(r?.error||'No adapter response.');
   return r.value;
@@ -268,7 +289,8 @@ function renderTasks() {
   text($('editOptions').querySelector('summary'),'Working mode · '+workingModes[$('editReviewMode').value]);
   const automatic=hasReview&&$('editReviewMode').value==='automatic';
   $('editReviewHint').hidden=!automatic;
-  text($('previewTask'),automatic?'Start automatic editing':hasReview&&$('editReviewMode').value==='batch'?'Review and write drafts':task?.label);
+  $('previewTask').setAttribute('aria-busy',String(previewPending));
+  text($('previewTask'),previewPending?'Reviewing…':automatic?'Start automatic editing':hasReview&&$('editReviewMode').value==='batch'?'Review and write drafts':task?.label);
   text($('qaTask'),snap?.demo?'Run demo QA':'Run Phrase QA');
   renderRunSummary();
 }
@@ -505,7 +527,7 @@ async function runDiscovery() {
   }
   const timer = setInterval(poll, 750);
   try {
-    const result = await rpc('discover');
+    const result = await rpc('discover',{visitSegments:$('visitMatches').checked});
     if (tab !== attached) return;
     discovery = result;
     snap = result.snapshot;
@@ -589,6 +611,7 @@ async function connectManagedService() {
       const connection=await request('/pair',{},AbortSignal.timeout(12000));
       if ((await account.session())?.token!==login.token) return;
       backendConnection=connection;
+      globalThis.CATWorkspace.setOwner(connection.consentId || '');
       renderAiTerms();
       render();
       return;
@@ -615,6 +638,7 @@ async function signIn(provider) {
 async function openWorkspace(basic=false) {
   workspaceOpen=true;
   basicOnly=basic;
+  if (managed) globalThis.CATWorkspace.setOwner(basic ? '' : backendConnection?.consentId || '');
   render();
   event('Open a Phrase job to start Discovery.');
   await attachActiveEditor();
@@ -899,7 +923,7 @@ function renderChangeHistory() {
   details.id='changeHistory';
   details.open=$('changeHistory')?.open??historyExpanded;
   details.ontoggle=()=>{if(details.isConnected)historyExpanded=details.open;};
-  details.append(node('summary','Change history'));
+  details.append(node('summary','Change history'), node('p','Restore recovers the target and its confirmation state in this job. An entry already saved to a writable Phrase TM may remain there.','sub'));
   for (const key of keys) {
     let entry;
     try { entry=readChange(key); } catch { continue; }
@@ -946,8 +970,10 @@ function showProposals() {
     const warning=pendingQAIssue;
     root.append(button('Go to warning in Phrase',()=>goToWarning(warning)));
   }
-  if (changes) root.append(changes);
-  if (!proposals.length) return;
+  if (!proposals.length) {
+    if (changes) root.append(changes);
+    return;
+  }
 
   if (proposalIndex>=proposals.length) proposalIndex=0;
   const actions=node('div',undefined,'toolbar');
@@ -983,6 +1009,7 @@ function showProposals() {
   root.append(node('h2','Proposed edits'),actions);
   const visible=viewAllProposals?proposals:[proposals[proposalIndex]];
   for (const edit of visible) root.append(renderProposal(edit,updateBatch));
+  if (changes) root.append(changes);
   updateBatch();
 }
 
@@ -1088,7 +1115,7 @@ function renderProposalReason(edit) {
       : citation?.kind==='reference' && typeof citation.title==='string' ? citation.title : labels[citation?.kind];
     if (!label || typeof citation.excerpt!=='string') continue;
     const location=resource ? ' · segment #'+edit.id : citation.kind==='reference'&&citation.line?' · line '+citation.line:'';
-    const url=globalThis.CATReferences.httpsUrl(citation.url||sourcePanel.sourceUrl(citation.sourceId)||'');
+    const url=globalThis.CATReferences.sourceUrl(citation.url||sourcePanel.sourceUrl(citation.sourceId)||'');
     if (url) {
       const link=node('a',label+location,'evidence-link');
       link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
@@ -1259,7 +1286,6 @@ async function confirmPhraseSegments(rows,attached,rev,announce=true) {
   if (announce) {
     render();
     event(report);
-    bubble('assistant',report);
   }
   return {verified,problem:problem.trim(),report};
 }
@@ -1499,6 +1525,7 @@ function recordAiTerms() {
   if (!key) throw Error('Reconnect your CAT Bridge account first.');
   localStorage.setItem(key, aiTermsVersion);
   basicOnly=false;
+  if (managed) globalThis.CATWorkspace.setOwner(backendConnection.consentId);
   renderAiTerms();
 }
 
@@ -1655,6 +1682,13 @@ function choosePreviewScope(message,rows,mode,warnings,qaReview) {
   });
 }
 
+async function startPreview() {
+  previewPending=true;
+  renderTasks();
+  try { return await send(true); }
+  finally { previewPending=false; renderTasks(); }
+}
+
 async function send(preview=false) {
   const message=$('message').value.trim();
   if (!preview && !message) return;
@@ -1767,6 +1801,7 @@ async function executeRequest(plan) {
     if (plan.revision!==revision) return;
     if (api && managed && error.code==='account_required') {
       backendConnection=null;
+      globalThis.CATWorkspace.setOwner('');
       await account.signOut();
       await renderAccount();
       renderAiTerms();
@@ -1880,10 +1915,14 @@ function chooseWorkMode(value) {
   clearProposals();
   render();
 }
+$('message').onfocus=()=>{ if (!$('chatHistory').hidden) $('chatHistory').open=true; };
+$('composer').addEventListener('focusout',e=>{
+  if (!$('composer').contains(e.relatedTarget)) $('chatHistory').open=false;
+});
 $('editReviewMode').onchange=()=>{if(!busy)chooseWorkMode($('editReviewMode').value);};
 $('modeChoices').querySelectorAll('button').forEach(button=>button.onclick=()=>guard(async()=>{
   chooseWorkMode(button.dataset.mode);
-  return send(true);
+  return startPreview();
 }));
 $('workflowDefault').onchange=()=>{
   localStorage.setItem(defaultWorkKey,$('workflowDefault').value);
@@ -1905,6 +1944,7 @@ set('acceptStartTerms',()=>{
 });
 set('signOutAccount',async()=>{
   await account.signOut();
+  globalThis.CATWorkspace.setOwner('');
   backendConnection=null;
   workspaceOpen=false;
   basicOnly=false;
@@ -1921,13 +1961,14 @@ set('signOutAccount',async()=>{
 set('revokeAiTerms',()=>{
   const key=termsStorageKey();
   if (key) localStorage.removeItem(key);
+  if (managed) { basicOnly=true; globalThis.CATWorkspace.setOwner(''); sourcePanel.reset(); sourcePanel.setMode('basic'); }
   renderAiTerms();
   event('AI permission revoked.');
 });
-set('previewTask',()=>send(true));
+set('previewTask',startPreview);
 set('qaTask',()=>runPhraseQA());
 set('send',send);
-set('clearChat',async()=>{history=[];$('messages').replaceChildren();event('Chat cleared.');});
+set('clearChat',async()=>{history=[];$('messages').replaceChildren();$('chatHistory').open=false;$('chatHistory').hidden=true;event('Chat cleared.');});
 set('selectEligible',async()=>{selected=new Set(snap?.segments.filter(snap.nativePhrase?draftable:eligible).map(s=>s.id)||[]);render();});
 set('selectNone',async()=>{selected.clear();render();});
 set('filter',async()=>{snap=await rpc('filter',{source:$('sourceFilter').value,target:$('targetFilter').value});render();event('Demo filters applied.');});
@@ -1941,7 +1982,10 @@ set('downloadReport',async()=>{if(!report)return;const u=URL.createObjectURL(new
 set('pick',async()=>{event('Click an element in the editor within 25 seconds; Esc cancels.');const r=await rpc('pick');$('diagnostics').hidden=false;text($('diagnostics'),JSON.stringify(r,null,2));event('Element inspection returned.');});
 set('applyMap',async()=>{const map=JSON.parse($('mapping').value);await rpc('map',{map});closeDraft();await refresh();event('Read mapping applied.');});
 set('resetMap',async()=>{$('mapping').value=JSON.stringify(defaultMap,null,2);await rpc('map',{map:{}});closeDraft();await refresh();event('Mapping reset.');});
-chrome.tabs.onActivated.addListener(queueAutoAttach);
+chrome.tabs.onActivated.addListener(info=>{
+  if (tab && info?.tabId !== undefined) foregroundHint(info.tabId === tab.id);
+  queueAutoAttach();
+});
 chrome.tabs.onUpdated.addListener((id,change,updated)=>{
   if (tab?.id===id && (change.url || change.status==='loading')) {
     invalidate();
@@ -1964,14 +2008,14 @@ chrome.tabs.onRemoved.addListener(id=>{
 const sourcePanel=globalThis.CATSourcePanel.create({
   current:()=>snap?.nativePhrase&&tab?{...snap,attachment:tab,
     editorLinks:(discovery?.records||[]).flatMap(row=>globalThis.CATReferences.textLinks(row.note||''))}:null,
-  request, guard, event,
+  request, guard, event, editorOnly:()=>managed && (basicOnly || !backendConnection),
   onContextChange:discardConnectedContent=>{
     revision++;
     reviewRun=null;
     history=[];
     setQuestion(null);
     clearProposals();
-    if (discardConnectedContent===true) $('messages').replaceChildren();
+    if (discardConnectedContent===true) { $('messages').replaceChildren(); $('chatHistory').hidden=true; $('chatHistory').open=false; }
     showProposals();
   },
 });
@@ -1984,15 +2028,18 @@ function renderStartSources() {
   text($('startScopeHelp'),{basic:'Read segments, translation memory, termbase and context in the editor.',
     enhanced:'Include files, a folder or links you select for the job.',
     full:'Find assignment references and research public names and terms. You can change this per job.'}[mode]);
-  $('startSourceAccess').hidden=mode!=='full'||!globalThis.CATWorkspace.configured();
-  const grants=globalThis.CATWorkspace.grants();
-  $('startMail').disabled=grants.includes('mail');
-  $('startDrive').disabled=grants.includes('drive');
+  sourcePanel.render();
 }
 $('startDiscovery').onchange=renderStartSources;
-for(const [id,scope] of [['startMail','mail'],['startDrive','drive']])set(id,async()=>{
-  await globalThis.CATWorkspace.connect(scope);renderStartSources();sourcePanel.render();
-});
+const matchPreference = 'catbridge.visitEditorMatches';
+for (const id of ['startVisitMatches','visitMatches']) {
+  $(id).checked = localStorage.getItem(matchPreference) !== 'false';
+  $(id).onchange = () => {
+    const checked = $(id).checked;
+    localStorage.setItem(matchPreference, String(checked));
+    $('startVisitMatches').checked = $('visitMatches').checked = checked;
+  };
+}
 renderStartSources();
 void guard(async()=>{
   await renderAccount();

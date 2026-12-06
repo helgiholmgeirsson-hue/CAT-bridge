@@ -7,7 +7,7 @@
     drive: 'Google Drive', website: 'Company site'};
   const modes = ['basic', 'enhanced', 'full'];
 
-  function create({current, request, guard, event, onContextChange}) {
+  function create({current, request, guard, event, onContextChange, editorOnly}) {
     const $ = id => document.getElementById(id);
     const put = (id, value) => { $(id).textContent = value; };
     const node = (name, value, css) => {
@@ -30,11 +30,98 @@
     let issues = [];
     let searchState = 'not_started';
     let sequence = 0;
+    let thread = '';
+    let choices = [];
+    let privateLinks = new Map();
+    let serviceChoice = 'both';
+
+    function action(label, run) {
+      const button = node('button', label);
+      button.type = 'button';
+      button.disabled = Boolean(active);
+      button.onclick = () => guard(run);
+      return button;
+    }
+
+    async function afterConnection() {
+      render();
+      if (current() && mode === 'full') await full();
+    }
+
+    function clearGoogleSources() {
+      for (const [id, source] of sources) if (source.automatic) sources.delete(id);
+      choices = [];
+      privateLinks.clear();
+      contact = null;
+      $('referenceDraft').hidden = true;
+      $('referenceDraftText').value = '';
+    }
+
+    async function disconnectGoogle() {
+      await W.disconnect();
+      clearGoogleSources();
+      thread = '';
+      issues = [];
+      searchState = 'not_started';
+      status = '';
+      onContextChange(true);
+      render();
+      event('Google sources disconnected.');
+    }
+
+    function renderAccess(id, visible) {
+      const box = $(id);
+      box.hidden = !visible;
+      box.replaceChildren();
+      if (!visible) return;
+      if (!W.configured()) {
+        box.append(node('p', 'This build has no Google connection. You can add assignment emails and reference files here.', 'sub'));
+        return;
+      }
+      const pending = W.pendingConnection();
+      if (pending) {
+        box.append(node('p', 'Use ' + pending.email + ' for assignment references?'),
+          action('Use this account', async () => { W.acceptConnection(); await afterConnection(); }),
+          action('Choose another account', async () => {
+            W.cancelConnection();
+            render();
+            event('Switch to the Chrome profile for your work account, then reconnect.');
+          }));
+        return;
+      }
+      const saved = W.connection();
+      if (saved) {
+        const labels = saved.services.map(service => service === 'mail' ? 'Gmail' : 'Drive');
+        box.append(node('p', saved.email + ' · ' + labels.join(' and ') + ' · read only', 'sub'));
+        if (saved.services.length < 2) {
+          const missing = saved.services.includes('mail') ? 'drive' : 'mail';
+          box.append(action('Add ' + (missing === 'mail' ? 'Gmail' : 'Drive'), async () => { await W.connect(missing); await afterConnection(); }));
+        }
+        if (id === 'settingsSourceAccess') box.append(action('Disconnect Google sources', disconnectGoogle));
+        return;
+      }
+      box.append(node('p', 'Read assignment email, attachments and Drive references. Relevant excerpts are used for AI review.', 'sub'));
+      const select = node('select');
+      select.setAttribute('aria-label', 'Google sources');
+      for (const [value, label] of [['both','Gmail and Drive'], ['mail','Gmail only'], ['drive','Drive only']]) {
+        const option = node('option', label);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = serviceChoice;
+      select.onchange = () => { serviceChoice = select.value; };
+      box.append(select, action('Connect work account', async () => { await W.connect(serviceChoice); await afterConnectionIfSaved(); }));
+    }
+
+    async function afterConnectionIfSaved() {
+      if (W.pendingConnection()) render();
+      else await afterConnection();
+    }
 
     function render() {
       const attached = Boolean(current());
       $('discoveryMode').value = mode;
-      $('discoveryMode').disabled = !attached || Boolean(active);
+      $('discoveryMode').disabled = !attached || Boolean(active) || editorOnly();
       $('outsideReferences').hidden = !attached || mode === 'basic';
       $('findReferences').hidden = mode !== 'full';
       $('findReferences').disabled = Boolean(active);
@@ -84,15 +171,38 @@
       if (contact) {
         put('contactAddress', contact.address);
         put('contactDeadline', contact.deadline || '');
+        const source = R.sourceUrl(contact.deadlineUrl);
+        if (source && contact.deadline) {
+          const link = node('a', 'Deadline email');
+          link.href = source.href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          $('contactDeadline').append(' · ', link);
+        }
       }
       $('discoveryDefault').value = defaultMode();
-      const configured = W.configured();
-      const grants = configured ? W.grants() : [];
-      $('googleSourceSettings').hidden = !configured;
-      $('disconnectGoogle').hidden = !grants.length;
-      for (const [id, scope, label] of [['connectGmail', 'mail', 'Gmail'], ['connectDrive', 'drive', 'Drive']]) {
-        $(id).disabled = grants.includes(scope);
-        put(id, grants.includes(scope) ? label + ' connected' : 'Connect ' + label);
+      const allow = !editorOnly();
+      $('googleSourceSettings').hidden = !allow || !W.configured();
+      renderAccess('settingsSourceAccess', allow && W.configured());
+      renderAccess('discoverySourceAccess', allow && attached && mode === 'full');
+      renderAccess('startSourceAccess', allow && $('startDiscovery').value === 'full');
+      const picker = $('assignmentChoices');
+      picker.hidden = !choices.length || mode !== 'full';
+      picker.replaceChildren();
+      if (!picker.hidden) {
+        picker.append(node('p', 'Which email thread belongs to this job?'));
+        for (const choice of choices) picker.append(action([choice.title, choice.detail].filter(Boolean).join(' · '),
+          async () => { thread = choice.id; await full(); }));
+      }
+      const privateBox = $('privateReferences');
+      privateBox.hidden = !privateLinks.size || mode === 'basic';
+      privateBox.replaceChildren();
+      for (const [url, provider] of privateLinks) {
+        const link = node('a', 'Open ' + provider + ' reference');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        privateBox.append(link, node('p', 'Download the reference there and add it with Choose files.', 'sub'));
       }
     }
 
@@ -107,6 +217,9 @@
       issues = [];
       searchState = 'not_started';
       sequence = 0;
+      thread = '';
+      choices = [];
+      privateLinks.clear();
       $('referenceDraft').hidden = true;
       $('referenceDraftText').value = '';
       $('referenceLink').value = '';
@@ -114,18 +227,17 @@
 
     function stop() { active?.abort(); }
 
-    function add(source, origin) {
+    function add(source, origin, automatic = false) {
       if (!source?.text || !source.title) return;
-      const url = R.httpsUrl(source.url);
-      if (url) url.search = '';
-      const key = url?.href || `${source.kind}\n${source.title}\n${source.text.slice(0, 180)}`;
+      const url = R.sourceUrl(source.url);
+      const key = source.messageId ? [source.kind,source.messageId,source.kind === 'attachment' ? source.title : ''].join('/') : url?.href || `${source.kind}\n${source.title}\n${source.text.slice(0, 180)}`;
       const existing = [...sources.values()].find(item => item.key === key);
       if (!existing && sources.size >= 30) {
         if (!issues.includes('The job has reached the 30-reference display limit.')) issues.push('The job has reached the 30-reference display limit.');
         return;
       }
       const id = existing?.id || `ref-${++sequence}`;
-      sources.set(id, {...source, id, key, origin, url: url?.href, title: source.title.slice(0, 180)});
+      sources.set(id, {...source, id, key, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)});
     }
 
     async function operation(action) {
@@ -216,10 +328,19 @@
     function automaticLink(value) {
       const url = R.httpsUrl(value);
       if (!url || url.search || /(?:^|\.)(memsource\.com|phrase\.com|googleapis\.com|googleusercontent\.com)$/.test(url.hostname)
-        || ['accounts.google.com', 'mail.google.com'].includes(url.hostname) || W.driveLink(url.href)) return null;
+        || ['accounts.google.com', 'mail.google.com'].includes(url.hostname) || W.driveLink(url.href) || W.externalFolder(url.href)) return null;
       const path = decodeURIComponent(url.pathname);
       if (/(?:^|[\W_])(accept|decline|complete|unsubscribe|reset|verify|signin|login|logout|token|invitation|track)(?:[\W_]|$)/i.test(path)) return null;
       return url.href;
+    }
+
+    function recordPrivate(link) {
+      const provider = W.externalFolder(link);
+      if (!provider) return false;
+      privateLinks.set(link, provider);
+      const note = provider + ' supplied a private reference link. Its contents have not been read.';
+      if (!issues.includes(note)) issues.push(note);
+      return true;
     }
 
     async function publicSources(links, job, signal, live, scope) {
@@ -232,11 +353,11 @@
             const data = Uint8Array.from(atob(source.content), character => character.charCodeAt(0));
             const doc = await R.readFile(new File([data], source.title));
             live();
-            add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined);
+            add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined, scope === 'full');
           } catch (error) { live(); issues.push(source.title + ' · ' + error.message); }
         } else {
           const text = R.cleanText(source.text);
-          add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined);
+          add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined, scope === 'full');
         }
       }
       issues.push(...(result.issues || []));
@@ -252,6 +373,7 @@
       await operation(async (job, signal, live, update) => {
         issues = [];
         update('Reading the reference link…');
+        if (recordPrivate(url.href)) return;
         if (W.driveLink(url.href)) {
           if (!W.grants().includes('drive')) throw Error('Connect Drive in Settings to read this link.');
           const results = await W.findDrive([url.href], job, signal, file => readFile(file, signal));
@@ -263,8 +385,9 @@
     }
 
     async function full() {
-      if (mode !== 'full') return;
+      if (mode !== 'full' || editorOnly()) return;
       await operation(async (job, signal, live, update) => {
+        clearGoogleSources();
         const imported=[...sources.values()].filter(source=>source.kind==='assignment' && source.contact);
         contact=imported.length===1 ? imported[0].contact : null;
         $('referenceDraft').hidden = true;
@@ -275,27 +398,36 @@
         if (grants.includes('mail')) {
           update('Looking for the assignment email…');
           try {
-            const found = await W.findEmail(job, signal, file => readFile(file, signal));
+            const found = await W.findEmail(job, signal, file => readFile(file, signal), thread);
             live();
-            found.sources.forEach(source => add(source));
+            if (found.choices?.length) {
+              choices = found.choices;
+              issues.push('Choose the assignment thread to continue Discovery.');
+              return;
+            }
+            found.sources.forEach(source => add(source, undefined, true));
             if (found.contact) contact=found.contact;
             if (found.issue) issues.push(found.issue);
             issues.push(...(found.issues || []));
             links.push(...found.links);
           } catch (error) { live(); issues.push('Gmail · ' + error.message); }
         }
+        if (!grants.length && !imported.length) issues.push(W.configured()
+          ? 'Connect a work account to search Gmail or Drive.'
+          : 'This build cannot search Gmail or Drive.');
         if (imported.length>1 && !contact) issues.push('Several imported assignment emails have reply addresses. Keep the one for this job.');
         const linked = [...links, ...[...sources.values()].flatMap(source => source.links || [])];
-        if (grants.includes('drive')) {
+        const privateFound = linked.filter(recordPrivate);
+        if (grants.includes('drive') && (linked.some(W.driveLink) || !privateFound.length)) {
           update('Reading related Drive references…');
           try {
             const drive = await W.findDrive(linked, job, signal, file => readFile(file, signal));
             live();
-            drive.sources.forEach(source => add(source));
+            drive.sources.forEach(source => add(source, undefined, true));
             issues.push(...drive.issues);
           } catch (error) { live(); issues.push('Drive · ' + error.message); }
         } else if (linked.some(W.driveLink)) issues.push('Add shared Drive files with Choose files, or connect Drive when available.');
-        const publicLinks = [...new Set([...seeds].filter(link => !W.driveLink(link)).concat(linked.flatMap(link => {
+        const publicLinks = [...new Set([...seeds].filter(link => !W.driveLink(link) && !W.externalFolder(link)).concat(linked.flatMap(link => {
           try { return automaticLink(link) || []; } catch { return []; }
         })))];
         if (publicLinks.length) {
@@ -311,6 +443,7 @@
 
     function setMode(next) {
       if (!modes.includes(next)) return;
+      if (editorOnly() && next !== 'basic') throw Error('Sign in and enable AI to use additional Discovery sources.');
       if (next !== mode) onContextChange();
       mode = next;
       status = '';
@@ -356,21 +489,6 @@
     $('copyReferenceDraft').onclick = () => guard(async () => {
       await navigator.clipboard.writeText($('referenceDraftText').value);
       event('Draft copied.');
-    });
-    for (const [id, scope] of [['connectGmail', 'mail'], ['connectDrive', 'drive']]) {
-      $(id).onclick = () => guard(async () => { await W.connect(scope); render(); event('Google source connected.'); });
-    }
-    $('disconnectGoogle').onclick = () => guard(async () => {
-      await W.disconnect();
-      for (const [id, source] of sources) {
-        if (['assignment', 'attachment', 'drive'].includes(source.kind) || (source.url && !source.origin)) sources.delete(id);
-      }
-      onContextChange(true);
-      contact = null;
-      $('referenceDraft').hidden = true;
-      $('referenceDraftText').value = '';
-      render();
-      event('Google sources disconnected.');
     });
     return {render, reset, stop, full, setMode, defaultMode, canDraft:()=>mode==='full' && Boolean(contact),
       draftQuery:question=>draft(false,question), sourceUrl:id=>sources.get(id)?.url,

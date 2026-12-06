@@ -14,7 +14,7 @@ function renderRunSummary() {
   const box=$('runSummary');
   if (!box) return;
   const run=reviewRun;
-  box.hidden=!run || !workspaceOpen;
+  box.hidden=!run || !workspaceOpen || (proposals.length && !run.held.size && ['review','qa'].includes(run.stage)) || (question && !run.held.size);
   if (box.hidden) return;
   checkHandoff(run,snap);
   const wasOpen=box.querySelector('details')?.open;
@@ -134,10 +134,10 @@ function readReviewedBatch(plan,response) {
         continue;
       }
     }
-    if (decision?.decision==='keep' && !proposal && row.target.trim() && !plan.qaReview) {
+    const noChange = decision?.decision === 'keep' && !proposal ||
+      decision?.decision === 'edit' && proposal?.target === row.target;
+    if (noChange && row.target.trim() && !plan.qaReview) {
       run.ready.set(row.id,row);
-      if (run.mode==='each') run.candidates.push({id:row.id,before:row,target:row.target,
-        originalTarget:row.target,decision:'keep',reason:decision.reason,evidence:decision.evidence||[]});
       continue;
     }
     if (decision?.decision!=='edit' || !proposal || typeof proposal.reason!=='string') {
@@ -170,11 +170,10 @@ async function receiveReviewBatch(plan,response) {
     return event('Waiting for your answer.');
   }
   readReviewedBatch(plan,response);
-  if (!run.baseline && run.mode==='each' && response.answer) bubble('assistant',response.answer);
   const guided=run.mode==='each' || (run.stage==='qa' && run.mode==='batch');
   if (run.pending.length && (!guided || !run.candidates.length)) return requestReviewBatch(run,run.instruction);
   if (guided) {
-    proposals=run.candidates.sort((a,b)=>Number(a.decision==='keep')-Number(b.decision==='keep'));
+    proposals=run.candidates;
     proposalIndex=0;
     run.candidates=[];
     if (proposals.length) {
@@ -242,6 +241,16 @@ async function confirmReviewed(run,rows) {
 async function afterReview(run) {
   if (!reviewCurrent(run)) return;
   if (run.mode==='each') {
+    const unchanged=[...run.ready.values()].filter(row=>C.phraseConfirmable(row,snap.jobStatus) && snap.segments.some(s=>s.id===row.id && C.same(s,row)));
+    if (unchanged.length) {
+      run.stage='awaitingQA';
+      const confirm=async()=>{ if (await confirmReviewed(run,unchanged)) return runPhraseQA(undefined,run); };
+      setQuestion({title:unchanged.length+' '+(unchanged.length===1?'target needs':'targets need')+' no edits. Confirm and run QA?',
+        detail:'Phrase will save confirmed translations to writable project memories.',
+        actions:[{label:'Confirm and run QA',primary:true,run:confirm},{label:'Run QA only',run:()=>runPhraseQA(undefined,run)}],
+        cancelLabel:'Later',onCancel:()=>{run.resume=confirm;renderRunSummary();}});
+      return;
+    }
     const open=run.held.size || snap.segments.some(row=>row.confirmed!==true);
     showStage(run,open?'Needs review':'Segment review finished',
       open?'Some targets are still open. You can inspect them or run Phrase QA.':'The reviewed targets have been checked in Phrase.');

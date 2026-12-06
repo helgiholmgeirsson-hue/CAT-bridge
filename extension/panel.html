@@ -16,7 +16,11 @@
       <label for="startDiscovery">Default Discovery</label>
       <select id="startDiscovery"><option value="basic">Basic · Editor resources</option><option value="enhanced">Enhanced · Add files and links</option><option value="full">Full · Find references automatically</option></select>
       <p class="sub" id="startScopeHelp"></p>
-      <div id="startSourceAccess" class="toolbar" hidden><button id="startMail">Connect Gmail</button><button id="startDrive">Connect Drive</button></div>
+      <details class="discovery-help"><summary>Editor match lookups</summary>
+        <label><input id="startVisitMatches" type="checkbox" checked> Open segments to read all TM and termbase matches</label>
+        <p class="sub">Phrase may use MT credits as you navigate. Turn this off to read the rows and the selected segment’s available matches.</p>
+      </details>
+      <div id="startSourceAccess" hidden></div>
       <div class="start-actions"><button id="acceptStartTerms" class="primary">Accept and continue</button></div>
     </section>
     <button id="continueBasic" class="quiet">Use Basic Discovery without AI</button>
@@ -26,6 +30,7 @@
   <section class="job">
     <div class="jobline"><span id="job">No job connected</span><button id="attach">Attach tab</button><button id="openDemo">Demo editor</button></div>
     <div class="sub" id="workflow"></div>
+    <p class="sub" id="editorForegroundHint" role="status" hidden></p>
   </section>
 <nav aria-label="Job tools">
   <button class="nav" data-tab="discovery" aria-controls="discovery" aria-expanded="false">Discovery</button>
@@ -53,6 +58,9 @@
   <section id="outsideReferences" class="segcard" hidden>
     <div class="jobline"><h2>References for this job</h2><button id="findReferences" class="primary" hidden>Find references</button></div>
     <p id="outsideStatus" class="sub" role="status"></p>
+    <div id="discoverySourceAccess" hidden></div>
+    <div id="assignmentChoices" hidden></div>
+    <div id="privateReferences" hidden></div>
     <div class="toolbar"><button id="chooseReferences">Choose files</button><button id="chooseFolder">Choose folder</button></div>
     <input id="referenceFiles" type="file" multiple hidden>
     <input id="referenceFolder" type="file" webkitdirectory multiple hidden>
@@ -99,14 +107,17 @@
   <h2>Discovery</h2>
   <label for="discoveryDefault">Default for new jobs</label>
   <select id="discoveryDefault"><option value="basic">Basic</option><option value="enhanced">Enhanced</option><option value="full">Full</option></select>
+  <details class="discovery-help"><summary>Editor match lookups</summary>
+    <label><input id="visitMatches" type="checkbox" checked> Open segments to read all TM and termbase matches</label>
+    <p class="sub">Opening segments can use Phrase MT credits. Turn this off to scan rows without selecting additional segments.</p>
+  </details>
   <details class="discovery-help"><summary>What does each mode cover?</summary>
     <p><strong>Basic</strong> reads the editor, including its TM, termbase and context notes.</p>
     <p><strong>Enhanced</strong> adds the files, folders and links you choose.</p>
     <p><strong>Full</strong> searches connected sources and related pages for this job, then finds any assignment contact and deadline.</p>
   </details>
   <section id="googleSourceSettings" hidden>
-    <h2>Google sources</h2><p class="sub">Allow read access once. Full uses it to find assignment emails, attachments and Drive references.</p>
-    <div class="toolbar"><button id="connectGmail">Connect Gmail</button><button id="connectDrive">Connect Drive</button><button id="disconnectGoogle" hidden>Disconnect Google sources</button></div>
+    <h2>Work account</h2><div id="settingsSourceAccess"></div>
   </section>
   <section id="managedAccount" hidden>
     <h2>CAT Bridge account</h2>
@@ -131,7 +142,7 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.8.0</p>
+  <p class="sub">Version 0.8.1</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
@@ -150,7 +161,6 @@
         <p id="editReviewHint" class="sub" hidden>Uses selected segments or the current Phrase view.</p>
       </details>
     </section>
-    <div id="messages" aria-live="polite"></div>
     <section id="runSummary" class="segcard" aria-live="polite" hidden></section>
     <section id="question" class="segcard" aria-labelledby="questionTitle" hidden>
       <h2 id="questionTitle" tabindex="-1"></h2>
@@ -162,7 +172,8 @@
     <div id="proposals"></div>
   </div>
   <div id="composer" class="composer">
-    <textarea id="message" aria-label="Chat instruction" placeholder="Ask a question or give an instruction…" rows="2"></textarea>
+    <details id="chatHistory" hidden><summary>Conversation</summary><div id="messages" role="log" aria-live="polite"></div></details>
+    <textarea id="message" aria-label="Chat instruction" placeholder="Ask CAT Bridge…" rows="1"></textarea>
     <div class="toolbar"><button id="clearChat" class="quiet">Clear chat</button><button id="send" class="primary">Send</button></div>
   </div>
 </section>

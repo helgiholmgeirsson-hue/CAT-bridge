@@ -18,6 +18,20 @@
     } catch { return null; }
   }
 
+  function sourceUrl(value) {
+    const url = httpsUrl(value);
+    if (!url) return null;
+    const raw = new URL(value);
+    url.search = '';
+    if (['docs.google.com','drive.google.com'].includes(url.hostname)) {
+      const key = raw.searchParams.get('resourcekey');
+      if (/^[A-Za-z0-9_-]{1,200}$/.test(key || '')) url.searchParams.set('resourcekey', key);
+    }
+    if (url.hostname === 'mail.google.com' && /^\/mail\/u\/[^/]+\/$/.test(url.pathname)
+        && /^#all\/[a-z\d_-]{1,120}$/i.test(raw.hash)) url.hash = raw.hash;
+    return url;
+  }
+
   function textLinks(text) {
     const links = new Set();
     for (const match of text.matchAll(/https:\/\/[^\s<>"'\])]+/gi)) {
@@ -161,7 +175,10 @@
     const wordsInJob = tokens(rows.map(row => row.source + ' ' + row.target).join(' '));
     const output = [];
     let budget = 26000;
-    for (const source of sources.slice(0, 20)) {
+    const priority = source => ['file','attachment','drive'].includes(source.kind) ? 1 : source.kind === 'website' ? 3 : 2;
+    const latestMail = sources.find(item => item.kind === 'assignment');
+    const ranked = [...sources].sort((a,b) => (a === latestMail ? 0 : priority(a)) - (b === latestMail ? 0 : priority(b)));
+    for (const source of ranked.slice(0, 20)) {
       const lines = source.text.split('\n').flatMap((line, index) => {
         if (!line.trim()) return [];
         const parts = line.match(/.{1,440}(?:\s|$)|.{1,440}/gu) || [];
@@ -192,5 +209,5 @@
     return output;
   }
 
-  root.CATReferences = {formats, maxFileBytes, cleanText, httpsUrl, textLinks, readFile, evidence};
+  root.CATReferences = {formats, maxFileBytes, cleanText, httpsUrl, sourceUrl, textLinks, readFile, evidence};
 })(globalThis);

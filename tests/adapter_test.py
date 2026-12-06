@@ -56,13 +56,15 @@ try:
                        'account.js','source-panel.js','review-flow.js','panel.js'):
             preview.add_script_tag(path=root/'extension'/script)
         print(preview.evaluate("testProposalPreview(previewFixture)"))
-        sources=browser.new_page()
-        sources.goto('http://127.0.0.1:8765/demo')
+        sources=open_panel_fixture()
         sources.evaluate((root/'tests/workspace_test.js').read_text())
         sources.evaluate('mockWorkspace()')
         for script in ('references.js','workspace.js','account.js'):
             sources.evaluate((root/'extension'/script).read_text())
         print(sources.evaluate('testWorkspaceSources()'))
+        sources.evaluate('mockWorkspace()')
+        sources.evaluate((root/'extension/source-panel.js').read_text())
+        print(sources.evaluate('testWorkspacePanel()'))
         managed=open_panel_fixture({'width':320,'height':620})
         managed.add_style_tag(path=root/'extension/panel.css')
         for script in ('proposal_preview_test.js','workspace_test.js'):
