@@ -16,6 +16,7 @@ function renderRunSummary() {
   const run=reviewRun;
   box.hidden=!run || !workspaceOpen;
   if (box.hidden) return;
+  checkHandoff(run,snap);
   const wasOpen=box.querySelector('details')?.open;
   box.replaceChildren(node('h2',run.status));
   box.classList.toggle('needs-review',run.status==='Needs review');
@@ -382,6 +383,7 @@ async function finishHandoff(run,qa) {
   run.stage='handoff';
   run.resume=null;
   const ready=complete && !open.length && !warnings.length && !run.held.size;
+  run.finalTargets=ready?new Map(final.segments.map(row=>[row.id,row])):null;
   const details=[];
   if (run.written || run.qaFixes) details.push(run.written+' segment '+(run.written===1?'edit':'edits')+' and '+run.qaFixes+' QA '+(run.qaFixes===1?'fix.':'fixes.'));
   if (run.exceptions) details.push(run.exceptions+' verified QA '+(run.exceptions===1?'exception.':'exceptions.'));
@@ -394,3 +396,24 @@ async function finishHandoff(run,qa) {
   render();
   if (run.detail) event(run.detail);
 }
+
+function checkHandoff(run,view) {
+  if (!run.finalTargets || !view || run.status!=='Ready for your review') return false;
+  if (view.viewSignature===run.view && view.segments.every(row=>C.same(row,run.finalTargets.get(row.id)))) return false;
+  run.finalTargets=null;
+  run.status='Needs review';
+  run.detail='The editor changed after the last check. Run Phrase QA again.';
+  return true;
+}
+
+let checkingHandoff=false;
+setInterval(async()=>{
+  const run=reviewRun;
+  if (busy || checkingHandoff || !run?.finalTargets || !reviewCurrent(run)) return;
+  checkingHandoff=true;
+  try {
+    const view=await rpc('snapshot');
+    if (!busy && reviewCurrent(run) && checkHandoff(run,view)) renderRunSummary();
+  } catch { /* The next visible editor snapshot can refresh the handoff. */ }
+  finally { checkingHandoff=false; }
+},5000);

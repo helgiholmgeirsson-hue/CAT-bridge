@@ -396,6 +396,7 @@ function previewDraft() {
   C.checkUpdate(before,before,target);
   if (!draftable(before)) throw Error('This segment is outside the editable scope.');
   if (target===before.target) throw Error('Enter a change to the original target.');
+  if (reviewRun?.stage==='handoff') reviewRun=null;
   const proposal={id:before.id,before,target,originalTarget:target,reason:'Your draft'};
   proposals=[...proposals.filter(edit=>edit.id!==before.id),proposal];
   proposalIndex=proposals.length-1;
