@@ -67,6 +67,17 @@ class HostedService(unittest.TestCase):
             verifier.assert_not_called()
             provider.assert_not_called()
 
+    def test_setup_provider_check_uses_only_synthetic_text(self):
+        with patch.dict('os.environ', {'CATBRIDGE_SETUP_MODE': '1', 'CATBRIDGE_SETUP_CHECK_AI': '1'}, clear=True), \
+            patch.object(server, 'ai', return_value={'proposals': [{'target': 'Din ordre er klar til afhentning.'}]}) as ai, \
+            patch('builtins.print') as log:
+            self.api = hosted.create_app()
+        request, = ai.call_args.args
+        self.assertEqual(request['segments'][0]['source'], 'Your order is ready for pickup.')
+        self.assertEqual(request['workflow'], 'MTPE')
+        self.assertIn('"status": "passed"', log.call_args.args[0])
+        self.assertEqual(self.post('/chat')[0], '503 Service Unavailable')
+
 
 class SignedClaims(unittest.TestCase):
     def test_verifies_signature_and_expected_issuer_audience_and_client(self):

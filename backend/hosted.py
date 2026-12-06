@@ -156,6 +156,38 @@ class ManagedAPI:
             self.limits.inflight.release()
 
 
+def verify_setup_provider():
+    """Check the hosted key and model with one synthetic post-edit."""
+    request = server.valid_request({
+        'message': 'Post-edit this Danish target for meaning and propose a correction if needed.',
+        'mode': 'api',
+        'authorized': True,
+        'workflow': 'MTPE',
+        'sourceLang': 'en',
+        'targetLang': 'da-DK',
+        'segments': [{
+            'id': '1',
+            'source': 'Your order is ready for pickup.',
+            'target': 'Din ordre er klar til levering.',
+            'locked': False,
+            'confirmed': False,
+            'tagged': False,
+        }],
+    })
+    try:
+        proposal = next(iter(server.ai(request)['proposals']), None)
+        passed = proposal is not None and 'hent' in proposal['target'].casefold()
+        result = {'status': 'passed' if passed else 'unexpected_proposal', 'model': server.MODEL}
+        if passed:
+            result['target'] = proposal['target'][:180]
+    except server.ProviderError as error:
+        # ProviderError contains only the application's prewritten guidance.
+        result = {'status': 'provider_error', 'code': error.code, 'message': str(error)}
+    except Exception as error:
+        result = {'status': 'application_error', 'code': type(error).__name__}
+    print(f'CAT Bridge synthetic AI check {json.dumps(result, ensure_ascii=False)}', flush=True)
+
+
 def setup_app(request, respond):
     health = request.get('REQUEST_METHOD') == 'GET' and request.get('PATH_INFO') == '/health'
     payload = {'ok': True, 'mode': 'setup'} if health else {
@@ -171,6 +203,8 @@ def setup_app(request, respond):
 
 def create_app():
     if os.getenv('CATBRIDGE_SETUP_MODE') == '1':
+        if os.getenv('CATBRIDGE_SETUP_CHECK_AI') == '1':
+            verify_setup_provider()
         return setup_app
     issuer, audience, client, origins = [os.getenv('CATBRIDGE_' + name, '').strip() for name in (
         'OIDC_ISSUER', 'OIDC_AUDIENCE', 'OIDC_CLIENT_ID', 'EXTENSION_ORIGINS')]
