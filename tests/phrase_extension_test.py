@@ -392,6 +392,7 @@ def run_in_chromium(token):
             expect(panel.locator('#questionTitle')).to_have_text('Restore over later changes?')
             expect(panel.locator('#questionDetail')).to_contain_text('Translator’s later edit.')
             panel_click(panel.locator('#questionChoices').get_by_role('button',name='Restore original'))
+            expect(panel.locator('#event')).to_contain_text('Restored the original target and confirmation state for #1, #7.',timeout=12000)
             expect(first.locator('.twe_target .te_text_container')).to_have_text('Original A.')
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Not confirmed')

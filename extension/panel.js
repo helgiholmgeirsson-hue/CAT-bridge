@@ -785,6 +785,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
     if (recorded && C.same(current,expected) && C.same(current,recorded.last)) return current;
     throw Error('The Phrase segment changed since it was reviewed.');
   }
+  const group=readChange(changeKey(before.id))?.related||before.id;
   const matches=snap.segments.filter(row=>row.id!==before.id && row.source===before.source
     && JSON.stringify(row.sourceTags)===JSON.stringify(before.sourceTags));
   const repeats=[];
@@ -793,7 +794,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
     const row=await rpc('reveal',{id:match.id,position:match.position});
     ensureCurrent();
     if (!C.same(match,row)) throw Error('A repeated segment changed. Refresh the editor before continuing.');
-    repeats.push({row,saved:rememberOriginal(row,target,confirmed,before.id,explanation)});
+    repeats.push({row,saved:rememberOriginal(row,target,confirmed,row.id===group?null:group,explanation)});
   }
   ensureCurrent();
   const saved=rememberOriginal(before,target,confirmed,null,explanation);
@@ -828,7 +829,10 @@ async function restoreOriginal(key) {
   const group=entry.related||entry.original.id;
   const prefix=changeKey();
   const records=Object.keys(localStorage).filter(name=>name.startsWith(prefix)).map(name=>({key:name,record:readChange(name)}))
-    .filter(({record})=>record && (record.original.id===group || record.related===group));
+    .filter(({record})=>record && (record.original.id===group || record.related===group))
+    // Restore the propagating row first so each repetition can recover its own original afterwards.
+    .sort((a,b)=>Number(a.record.original.id!==group)-Number(b.record.original.id!==group)
+      || a.record.original.position-b.record.original.position);
   const liveJob=()=>attached===tab && rev===revision && changeKey()===prefix;
   const get=async original=>{
     if (!liveJob()) throw Error('The attached job changed.');
