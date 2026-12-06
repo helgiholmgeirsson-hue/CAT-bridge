@@ -699,16 +699,24 @@
     }
 
     async function restoreTarget(before, replacement, originalConfirmed) {
+      if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
       if (!before || typeof replacement !== 'string' || typeof originalConfirmed !== 'boolean'
         || !Core.phraseDraftable({...before, confirmed:false}, currentView(doc).jobStatus)
         || before.confirmed === null || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
         throw Error('Choose an editable Phrase target recorded in the change history.');
       }
+      cancelled = false;
+      const requireRunning = () => {
+        if (cancelled) throw Error('Restore stopped. Inspect the segment in Phrase before retrying.');
+      };
       let current = await reveal(before.id, before.position);
+      requireRunning();
       if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
       if (before.target === replacement && before.confirmed === originalConfirmed) return current;
       if (current.confirmed) current = await setConfirmation(current, false);
+      requireRunning();
       if (current.target !== replacement) current = await applyTarget(current, replacement, true);
+      requireRunning();
       return originalConfirmed ? setConfirmation(current, true) : current;
     }
 

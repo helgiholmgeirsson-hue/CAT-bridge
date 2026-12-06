@@ -382,6 +382,18 @@ async function testPhraseAdapter() {
     'Select one intended row, confirm it, and verify exact text');
   check((await adapter.confirmSegment(toConfirm)).confirmed && confirmations.length===1,
     'A retry must leave a previously confirmed row confirmed');
+  const stopRestore = event => {
+    if (event.code==='Enter' && event.ctrlKey && event.shiftKey) adapter.stop();
+  };
+  document.addEventListener('keydown',stopRestore);
+  try {
+    await reject(() => adapter.restoreTarget(confirmed,first.target,false), 'Stop restoration after unconfirming');
+  } finally {
+    document.removeEventListener('keydown',stopRestore);
+  }
+  check(!row(1).confirmed && row(1).target===draft, 'A stopped restore leaves the verified draft text in Phrase');
+  const restored=await adapter.restoreTarget(row(1),first.target,false);
+  check(!restored.confirmed && restored.target===first.target, 'Retry restores the original exactly');
   const confirmedTagged = await adapter.confirmSegment(row(3));
   check(confirmedTagged.confirmed && confirmedTagged.sourceTags.length===2, 'Confirm a reviewed segment while preserving its tags');
   rows[7].rejectSelection = true;

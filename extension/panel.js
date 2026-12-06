@@ -1008,7 +1008,7 @@ const substantiveQA=issue=>!issue.ignored && !/^(?:(?:segments?\s+)?not confirme
 const warningKey=issue=>JSON.stringify([issue.id,issue.type??'',issue.message]);
 
 async function goToWarning(expected) {
-  const current=(await rpc('qa')).issues.find(issue=>warningKey(issue)===warningKey(expected) && !issue.ignored);
+  const current=(await rpc('qa')).issues.find(issue=>warningKey(issue)===warningKey(expected) && issue.ignored===expected.ignored);
   if (!current) throw Error('Phrase has refreshed the warnings. Run QA again to review the current results.');
   await rpc('qaClick',current);
   event('Opened segment #'+current.id+' in Phrase.');
@@ -1018,6 +1018,7 @@ async function collectPhraseQA() {
   const attached=tab;
   const rev=revision;
   const start=await rpc('snapshot');
+  if (attached!==tab || rev!==revision) throw Error('QA review stopped.');
   event('Running QA in Phrase…');
   let results=await rpc('runQA');
   while (results.more) {
@@ -1042,6 +1043,7 @@ async function verifyQAFixes(review,written) {
     const key=warningKey(warning);
     previous.set(key,(previous.get(key)??0)+1);
   }
+  const previouslyOpen=new Set(previous.keys());
   const open=verified.issues.filter(substantiveQA);
   const introduced=open.find(warning=>{
     const key=warningKey(warning);
@@ -1050,11 +1052,12 @@ async function verifyQAFixes(review,written) {
     return !count;
   });
   const affected=new Set(written.map(row=>row.id));
-  const unresolved=open.find(warning=>affected.has(warning.id));
+  const blocking=verified.issues.filter(warning=>substantiveQA(warning) || previouslyOpen.has(warningKey(warning)));
+  const unresolved=blocking.find(warning=>affected.has(warning.id));
   pendingQAIssue=[introduced,unresolved].find(warning=>warning?.id)??null;
   if (introduced) return {safe:[],reason:'Phrase found a new issue. Review it before confirming this batch.'};
   review.baseline=verified;
-  const blocked=new Set(open.map(warning=>warning.id));
+  const blocked=new Set(blocking.map(warning=>warning.id));
   return {safe:written.filter(row=>!blocked.has(row.id)),reason:unresolved?'Review the remaining warning in Phrase.':''};
 }
 
