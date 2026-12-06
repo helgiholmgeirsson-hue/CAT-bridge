@@ -8,6 +8,8 @@ import re
 import socket
 import ssl
 import time
+from email import policy
+from email.parser import BytesParser
 from html.parser import HTMLParser
 from io import BytesIO
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -305,3 +307,55 @@ def read_pdf_request(payload):
     if not isinstance(payload, dict) or not isinstance(payload.get('content'), str) or len(payload['content']) > 8 * 1024 * 1024:
         raise ValueError('Choose a PDF under 6 MB.')
     return {'text': extract_pdf(base64.b64decode(payload['content'], validate=True))}
+
+
+def read_assignment_email(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get('content'), str) or len(payload['content']) > 8 * 1024 * 1024:
+        raise ValueError('Choose an email file under 6 MB.')
+    raw = base64.b64decode(payload['content'], validate=True)
+    if not raw or len(raw) > MAX_DOCUMENT:
+        raise ValueError('Choose an email file under 6 MB.')
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    if not message.get('subject') and not message.get('from'):
+        raise ValueError('The file has no email subject or sender.')
+    subject = ' '.join(str(message.get('subject', '')).split())[:180]
+    sender = ' '.join(str(message.get('reply-to') or message.get('from', '')).split())[:250]
+    plain, rich, links, attachments, issues = [], [], [], [], []
+    for index, part in enumerate(message.walk()):
+        if index >= 120:
+            issues.append('The email contains more parts than can be read in one pass.')
+            break
+        if part.is_multipart():
+            continue
+        name = part.get_filename()
+        if name:
+            name = posixpath.basename(str(name).replace(chr(92), '/'))[:180]
+            if posixpath.splitext(name)[1].lower() not in TEXT_EXTENSIONS | OFFICE_EXTENSIONS | {'.pdf'}:
+                if part.get_content_disposition() == 'attachment':
+                    issues.append(name + ' · Unsupported attachment format.')
+                continue
+            if len(attachments) >= 12:
+                issues.append('Additional attachments can be added separately.')
+                break
+            data = part.get_payload(decode=True) or b''
+            if data:
+                attachments.append({'name': name, 'content': base64.b64encode(data).decode('ascii')})
+            continue
+        if part.get_content_type() not in ('text/plain', 'text/html'):
+            continue
+        try:
+            content = part.get_content()[:MAX_TEXT]
+        except (ValueError, LookupError):
+            continue
+        if part.get_content_type() == 'text/plain':
+            plain.append(content)
+        else:
+            page = PageText()
+            page.feed(content)
+            rich.append(''.join(page.parts))
+            links.extend(href for href, _ in page.links if href.startswith('https://'))
+    body = '\n'.join(plain or rich).strip()[:MAX_TEXT]
+    if not body and not attachments:
+        raise ValueError('The email has no readable body or supported attachments.')
+    return {'subject': subject, 'sender': sender, 'text': body, 'links': list(dict.fromkeys(links))[:25],
+            'attachments': attachments, 'issues': issues}

@@ -86,7 +86,7 @@ class AccountVerifier:
 
 class ManagedAPI:
     sizes = {'/pair': 4096, '/test-ai': 4096, '/chat': 1000000,
-             '/discover-links': 18000, '/read-pdf': 8500000}
+             '/discover-links': 18000, '/read-pdf': 8500000, '/read-email': 8500000}
 
     def __init__(self, origins, verify):
         self.origins = frozenset(origins)
@@ -134,6 +134,8 @@ class ManagedAPI:
             data = json.loads(request['wsgi.input'].read(size))
             if path == '/discover-links':
                 return reply('200 OK', server.discover_links(data))
+            if path == '/read-email':
+                return reply('200 OK', server.read_assignment_email(data))
             if path == '/read-pdf':
                 return reply('200 OK', server.read_pdf_request(data))
             if path in {'/pair', '/test-ai'}:

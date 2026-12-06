@@ -5,7 +5,7 @@ import warnings
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from discovery import discover_links, read_pdf_request, safe_url
+from discovery import discover_links, read_assignment_email, read_pdf_request, safe_url
 from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
 ROOT=Path(__file__).parent
 TOKEN=secrets.token_urlsafe(32)
@@ -559,17 +559,19 @@ class Handler(BaseHTTPRequestHandler):
         error = self.authorization_error()
         if error is not None:
             return self.reply(403, error)
-        if self.path not in ('/pair', '/configure-ai', '/test-ai', '/chat', '/discover-links', '/read-pdf'):
+        if self.path not in ('/pair', '/configure-ai', '/test-ai', '/chat', '/discover-links', '/read-pdf', '/read-email'):
             return self.reply(404, {'error': 'Unknown endpoint'})
         try:
             n=int(self.headers.get('Content-Length','0'))
-            limit = {'/configure-ai': 4096, '/discover-links': 18000, '/read-pdf': 8500000}.get(self.path, 1000000)
+            limit = {'/configure-ai': 4096, '/discover-links': 18000, '/read-pdf': 8500000, '/read-email': 8500000}.get(self.path, 1000000)
             if not 0<n<=limit:raise ValueError('Invalid request size')
             payload = json.loads(self.rfile.read(n))
             if self.path == '/configure-ai':
                 return self.reply(200, configure_ai(payload))
             if self.path == '/discover-links':
                 return self.reply(200, discover_links(payload))
+            if self.path == '/read-email':
+                return self.reply(200, read_assignment_email(payload))
             if self.path == '/read-pdf':
                 return self.reply(200, read_pdf_request(payload))
             if self.path in ('/pair', '/test-ai'):

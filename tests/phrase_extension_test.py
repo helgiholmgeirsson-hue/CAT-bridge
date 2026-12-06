@@ -294,6 +294,20 @@ def run_in_chromium(token):
             expect(seventh.locator('.twe_target .te_text_container')).to_be_empty()
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
             panel_click(panel.locator('#editOptions summary'))
+            panel.locator('#editReviewMode').select_option('batch')
+            reopened.bring_to_front()
+            panel_click(panel.locator('#previewTask'))
+            expect(panel.locator('#questionTitle')).to_have_text('Confirm 1 reviewed target?', timeout=12000)
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text(QA_TARGET)
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
+            panel_click(panel.get_by_role('button', name='Inspect changes', exact=True))
+            expect(panel.locator('#changeHistory')).to_be_visible()
+            panel_click(panel.get_by_role('button', name='Confirm and run QA', exact=True))
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review', timeout=12000)
+            panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
+                        .get_by_role('button', name='Restore original'))
+            expect(seventh.locator('.twe_target .te_text_container')).to_be_empty()
             panel.locator('#editReviewMode').select_option('automatic')
             expect(panel.locator('#previewTask')).to_have_text('Start automatic editing')
             reopened.bring_to_front()
@@ -302,6 +316,34 @@ def run_in_chromium(token):
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text(QA_TARGET)
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
+
+            # A native warning can appear in an already confirmed target on a later pass.
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review', timeout=12000)
+            native = reopened.frames[1]
+            native.evaluate("fixture.rows[6].target='Test typo.'; fixture.populate()")
+            panel.locator('#editReviewMode').select_option('each')
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET)
+            panel_click(panel.locator('#applySuggestion'))
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text(QA_TARGET)
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            expect(editor.locator('#qa-results-table .seq-no', has_text='7')).to_have_count(0)
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review', timeout=12000)
+
+            # The handoff can turn ready only after the actual native warnings and open rows clear.
+            native.evaluate("""() => {
+                fixture.rows.forEach(row=>row.confirmed=true);
+                fixture.populate();
+                const run=document.querySelector('#qa-run-button');
+                run.onclick=()=>{run.disabled=true;setTimeout(()=>{
+                    document.querySelector('.qa-panel-body').textContent='No issues found.';
+                    run.disabled=false;
+                },60)};
+            }""")
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review', timeout=12000)
+            expect(editor.locator('#job-status-button')).to_have_text('Accepted')
+            print('Verified one-at-a-time, semi-automatic and fully automatic flows in Phrase fixtures.')
         finally:
             context.close()
 

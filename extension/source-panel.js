@@ -161,12 +161,36 @@
     async function readFile(file, signal) {
       if (!/\.pdf$/i.test(file.name)) return R.readFile(file);
       if (!file.size || file.size > R.maxFileBytes) throw Error('Choose a PDF under 6 MB.');
+      const result = await request('/read-pdf', await filePayload(file), signal);
+      const text = R.cleanText(result.text);
+      return {title: file.name.slice(0, 180), kind: 'file', text, links: R.textLinks(text)};
+    }
+
+    async function filePayload(file) {
+      if (!file.size || file.size > R.maxFileBytes) throw Error('Choose a file under 6 MB.');
       const data = new Uint8Array(await file.arrayBuffer());
       let raw = '';
       for (let start = 0; start < data.length; start += 32768) raw += String.fromCharCode(...data.subarray(start, start + 32768));
-      const result = await request('/read-pdf', {content: btoa(raw)}, signal);
-      const text = R.cleanText(result.text);
-      return {title: file.name.slice(0, 180), kind: 'file', text, links: R.textLinks(text)};
+      return {content:btoa(raw)};
+    }
+
+    async function addEmail(file,signal,live) {
+      const message=await request('/read-email',await filePayload(file),signal);
+      live();
+      const emailContact=W.contact(message);
+      const text=R.cleanText(message.text);
+      add({kind:'assignment',title:message.subject||file.name,text:text||message.subject,
+        contact:emailContact,links:[...R.textLinks(text),...(message.links||[])]},file.name);
+      issues.push(...message.issues||[]);
+      for (const item of message.attachments||[]) {
+        live();
+        try {
+          const bytes=Uint8Array.from(atob(item.content),char=>char.charCodeAt(0));
+          const ref=await readFile(new File([bytes],item.name),signal);
+          live();
+          add({...ref,kind:'attachment'},file.name);
+        } catch(error) {live();issues.push(item.name+' · '+error.message);}
+      }
     }
 
     function acceptFiles(input) {
@@ -175,15 +199,18 @@
       if (!files.length) return;
       return operation(async (_job, signal, live, update) => {
         issues = [];
-        const supported = files.filter(file => R.formats.test(file.name) || /\.pdf$/i.test(file.name));
+        const supported = files.filter(file => R.formats.test(file.name) || /\.(pdf|eml)$/i.test(file.name));
         if (supported.length !== files.length) issues.push(`${files.length - supported.length} files use unsupported formats.`);
         for (const file of supported.slice(0, 30)) {
           update('Reading ' + file.name.slice(0, 120) + '…');
-          try { const source = await readFile(file, signal); live(); add(source); }
+          try {
+            if (/\.eml$/i.test(file.name)) await addEmail(file,signal,live);
+            else {const source=await readFile(file,signal);live();add(source);}
+          }
           catch (error) { live(); issues.push(file.name.slice(0, 120) + ' · ' + error.message); }
         }
         if (supported.length > 30) issues.push('Choose additional files individually to review them.');
-      });
+      }).then(()=>mode==='full' && files.some(file=>/\.eml$/i.test(file.name)) ? full() : undefined);
     }
 
     function automaticLink(value) {
@@ -238,7 +265,8 @@
     async function full() {
       if (mode !== 'full') return;
       await operation(async (job, signal, live, update) => {
-        contact = null;
+        const imported=[...sources.values()].filter(source=>source.kind==='assignment' && source.contact);
+        contact=imported.length===1 ? imported[0].contact : null;
         $('referenceDraft').hidden = true;
         $('referenceDraftText').value = '';
         issues = [];
@@ -250,12 +278,13 @@
             const found = await W.findEmail(job, signal, file => readFile(file, signal));
             live();
             found.sources.forEach(source => add(source));
-            contact = found.contact;
+            if (found.contact) contact=found.contact;
             if (found.issue) issues.push(found.issue);
             issues.push(...(found.issues || []));
             links.push(...found.links);
           } catch (error) { live(); issues.push('Gmail · ' + error.message); }
         }
+        if (imported.length>1 && !contact) issues.push('Several imported assignment emails have reply addresses. Keep the one for this job.');
         const linked = [...links, ...[...sources.values()].flatMap(source => source.links || [])];
         if (grants.includes('drive')) {
           update('Reading related Drive references…');
@@ -265,7 +294,7 @@
             drive.sources.forEach(source => add(source));
             issues.push(...drive.issues);
           } catch (error) { live(); issues.push('Drive · ' + error.message); }
-        } else if (linked.some(W.driveLink)) issues.push('Connect Drive to open the assignment’s Drive links.');
+        } else if (linked.some(W.driveLink)) issues.push('Add shared Drive files with Choose files, or connect Drive when available.');
         const publicLinks = [...new Set([...seeds].filter(link => !W.driveLink(link)).concat(linked.flatMap(link => {
           try { return automaticLink(link) || []; } catch { return []; }
         })))];
@@ -276,7 +305,7 @@
         }
         if (!sources.size && !issues.length) issues.push(W.configured()
           ? 'Connect Gmail or Drive in Settings, or give Full a website to start from.'
-          : 'Add a project or company link to start. Google sources appear in configured builds.');
+          : 'Add the assignment email (.eml), reference files or a company link. Full can also look up public names and terms during review.');
       });
     }
 
@@ -315,6 +344,15 @@
     $('findReferences').onclick = () => guard(full);
     $('draftQuery').onclick = () => draft(false);
     $('draftExtension').onclick = () => draft(true);
+    $('openReferenceDraft').onclick=()=>guard(async()=>{
+      const value=$('referenceDraftText').value.replace(/\r\n?/g,'\n');
+      const match=value.match(/^To: ([^\n]+)\nSubject: ([^\n]*)\n\n([\s\S]*)$/);
+      if(!match || !/^[^\s@,;:?&#]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$/.test(match[1])) throw Error('Use one reply address and keep the To and Subject lines.');
+      const link=document.createElement('a');
+      link.href='mailto:'+encodeURIComponent(match[1])+'?subject='+encodeURIComponent(match[2])+'&body='+encodeURIComponent(match[3]);
+      link.click();
+      event('Draft opened in your email app.');
+    });
     $('copyReferenceDraft').onclick = () => guard(async () => {
       await navigator.clipboard.writeText($('referenceDraftText').value);
       event('Draft copied.');

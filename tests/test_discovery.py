@@ -100,5 +100,27 @@ class CitationEvidence(unittest.TestCase):
         self.assertNotIn('automatic', result['proposals'][0])
 
 
+
+class AssignmentImportTests(unittest.TestCase):
+    def test_selected_email_preserves_reply_address_visible_text_links_and_attachments(self):
+        from email.message import EmailMessage
+        import base64
+        import discovery
+        mail = EmailMessage()
+        mail['Subject'] = 'Practice assignment'
+        mail['From'] = 'automations@example.org'
+        mail['Reply-To'] = 'manager@example.org'
+        mail.set_content('Your deadline is Friday at 14:00.')
+        mail.add_alternative('<p>See <a href="https://brand.example/guide">instructions</a></p>', subtype='html')
+        mail.add_attachment('Use short sentences.', filename='Style.txt')
+        decoded=discovery.read_assignment_email({'content':base64.b64encode(mail.as_bytes()).decode()})
+        self.assertEqual(decoded['sender'], 'manager@example.org')
+        self.assertIn('14:00',decoded['text'])
+        self.assertEqual(decoded['links'], ['https://brand.example/guide'])
+        self.assertEqual(decoded['attachments'][0]['name'], 'Style.txt')
+        self.assertIn(b'Use short sentences.',base64.b64decode(decoded['attachments'][0]['content']))
+        with self.assertRaises(ValueError):
+            discovery.read_assignment_email({'content':'JUM='})
+
 if __name__ == '__main__':
     unittest.main()
