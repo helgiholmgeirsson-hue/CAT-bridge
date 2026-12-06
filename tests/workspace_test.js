@@ -94,8 +94,10 @@ async function testWorkspaceSources() {
   await CATAccount.signIn();
   assert(connection() === 'google-oauth2', 'Google is the default managed sign-in connection.');
   assert((await CATAccount.session()).token.length === 128, 'Managed sign-in stores only the verified-flow session.');
+  await chrome.storage.session.remove('catbridge.accountSession');
+  assert((await CATAccount.resume()).token.length===128 && !connection(), 'A returning user reuses the provider session silently.');
   await CATAccount.signOut();
-  assert(await CATAccount.session() === null, 'Signing out clears the active session.');
+  assert(await CATAccount.resume() === null, 'Signing out clears both the active session and the return preference.');
   await CATAccount.signIn('email');
   assert(connection() === 'Username-Password-Authentication', 'Email uses the configured database connection.');
   await CATAccount.signOut();

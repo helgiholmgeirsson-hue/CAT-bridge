@@ -1993,5 +1993,5 @@ renderStartSources();
 void guard(async()=>{
   await renderAccount();
   if (!managed) return attachActiveEditor();
-  if (await account.session()) await startManaged();
+  if (await account.resume()) await startManaged();
 });

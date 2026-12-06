@@ -2,6 +2,7 @@
 (function (root) {
   const config = root.CATConfig.account;
   const key = 'catbridge.accountSession';
+  const previous = 'catbridge.previousSignIn';
   const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const random = size => encode(crypto.getRandomValues(new Uint8Array(size)));
 
@@ -11,7 +12,7 @@
     return saved?.expires > Date.now() + 15000 && typeof saved.token === 'string' ? saved : null;
   }
 
-  async function signIn(provider = 'google') {
+  async function signIn(provider = 'google', interactive = true) {
     if (!config || !chrome.identity?.launchWebAuthFlow) throw Error('Account sign-in is available in the managed Chrome build.');
     const redirect = chrome.identity.getRedirectURL('signin');
     const verifier = random(48);
@@ -21,9 +22,9 @@
     authorize.search = new URLSearchParams({
       client_id: config.clientId, redirect_uri: redirect, response_type: 'code', scope: 'openid',
       audience: config.audience, state, code_challenge_method: 'S256', code_challenge: challenge,
-      connection: provider === 'email' ? 'Username-Password-Authentication' : 'google-oauth2',
+      ...(interactive ? {connection:provider === 'email' ? 'Username-Password-Authentication' : 'google-oauth2'} : {prompt:'none'}),
     });
-    const returned = await chrome.identity.launchWebAuthFlow({url: authorize.href, interactive: true});
+    const returned = await chrome.identity.launchWebAuthFlow({url: authorize.href, interactive});
     const callback = returned && new URL(returned);
     const code = callback?.searchParams.get('code');
     if (!code || callback.origin + callback.pathname !== redirect || callback.searchParams.get('state') !== state) {
@@ -42,12 +43,23 @@
       || !Number.isFinite(lifetime) || lifetime <= 30) throw Error('The sign-in service returned an invalid session.');
     const saved = {token: result.access_token, expires: Date.now() + lifetime * 1000};
     await chrome.storage.session.set({[key]: saved});
+    localStorage.setItem(previous,provider);
     return saved;
   }
 
+  async function resume() {
+    const saved=await session();
+    if (saved || !config) return saved;
+    const provider=localStorage.getItem(previous);
+    if (!['google','email'].includes(provider)) return null;
+    try {return await signIn(provider,false);}
+    catch {return null;}
+  }
+
   async function signOut() {
+    localStorage.removeItem(previous);
     if (config) await chrome.storage.session.remove(key);
   }
 
-  root.CATAccount = {config, session, signIn, signOut};
+  root.CATAccount = {config, session, resume, signIn, signOut};
 })(globalThis);

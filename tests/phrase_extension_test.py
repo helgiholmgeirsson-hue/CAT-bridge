@@ -178,9 +178,12 @@ def run_in_chromium(token):
             editor = job.frame_locator('iframe')
             expect(editor.locator('#twe_translation_table')).to_be_visible()
 
+            displayed_job=job
+
             def panel_click(locator):
                 # The Side Panel's document runs beside the foreground job in Chrome.
                 # Invoke the same handler from a background extension page in the test.
+                displayed_job.bring_to_front()
                 locator.evaluate('(element) => element.click()')
 
             def send(text):
@@ -288,6 +291,7 @@ def run_in_chromium(token):
             job.close()
             expect(panel.locator('#status')).to_have_text('Not attached')
             reopened = context.new_page()
+            displayed_job=reopened
             reopened.goto(JOB_URL)
             reopened.bring_to_front()
             editor = reopened.frame_locator('iframe')
@@ -376,9 +380,9 @@ def run_in_chromium(token):
             panel.locator('#draftText').fill('Reviewed text.')
             panel_click(panel.locator('#previewDraft'))
             panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1',timeout=12000)
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Reviewed text.')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
-            expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1')
             expect(panel.locator('#changeHistory')).to_contain_text('repetition of #1')
             native.evaluate("fixture.rows[6].target='Translator’s later edit.'; fixture.populate()")
             log=panel.locator('#changeHistory')

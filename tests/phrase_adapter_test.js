@@ -173,7 +173,9 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         }
         span.classList.add('te_highlight_selection');
       });
+      let targetEdited=false;
       input.addEventListener('paste', event => {
+        targetEdited=true;
         pastes.push(index+1);
         event.preventDefault();
         if (rows[index].ignorePaste) return;
@@ -182,17 +184,16 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         renderTarget();
       });
       const nativeBlur = input.blur.bind(input);
-      input.blur = () => {
-        blurs.push(index+1);
-        nativeBlur();
-        if (Number.isInteger(rows[index].repeatTo)) {
+      input.blur=()=>{blurs.push(index+1);nativeBlur();};
+      input.addEventListener('blur',()=>{
+        if (targetEdited && Number.isInteger(rows[index].repeatTo)) {
           const repeated=rows[rows[index].repeatTo];
           repeated.target=rows[index].target;
           repeated.confirmed=rows[index].confirmed;
           populate();
         }
         save();
-      };
+      });
       if (rows[index].nativeTagged) {
         const inline=(kind,token)=>{
           const tag=document.createElement('span');
