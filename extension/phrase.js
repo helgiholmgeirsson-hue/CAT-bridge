@@ -870,9 +870,13 @@
       const panel = qaPanel();
       if (!panel) return {issues: [], more: false, panelOpen: false, ready: false};
       const entries = qaEntries(panel);
-      const ready = Boolean(panel.querySelector('#qa-results-table'))
-        || /^no (?:qa )?(?:warnings|issues|errors)(?: (?:were )?found)?[.!]?$/i
-          .test(panel.querySelector('.qa-panel-body')?.textContent.trim() ?? '');
+      const body = panel.querySelector('.qa-panel-body');
+      const empty = /^(?:no|0) (?:qa )?(?:warnings|issues|errors)(?: (?:were )?found)?[.!]?$/i;
+      const noWarnings = body && (empty.test(body.textContent.trim()) || [...body.querySelectorAll('p,td,[role="status"]')]
+        .some(node => node.getClientRects().length && empty.test(node.textContent.trim())));
+      const pending = body?.matches('[aria-busy="true"]') || [...(body?.querySelectorAll('[aria-busy="true"],[role="progressbar"]') || [])]
+        .some(node => node.getClientRects().length);
+      const ready = !pending && (entries.some(item => item.issue.id && item.issue.type) || Boolean(noWarnings));
       return {
         issues: entries.map(entry => entry.issue), listed: entries.length,
         more: Boolean(moreQAButton(panel)), panelOpen: true, ready,
@@ -909,19 +913,15 @@
         const run = panel.querySelector('#qa-run-button');
         const body = panel.querySelector('.qa-panel-body');
         if (!body || !enabled(run)) throw Error('Phrase did not expose an available Run QA button.');
-        let updated = false;
-        let ran = false;
-        const observer = new doc.defaultView.MutationObserver(records => {
-          if (records.some(change => body.contains(change.target))) updated = true;
-          if (records.some(change => change.target === run)) ran = true;
-        });
-        observer.observe(body, {childList:true, subtree:true, characterData:true});
-        observer.observe(run, {attributes:true, attributeFilter:['disabled','aria-busy','aria-disabled']});
+        let lastUpdate = 0;
+        const observer = new doc.defaultView.MutationObserver(() => { lastUpdate = Date.now(); });
+        observer.observe(body, {childList:true, subtree:true, characterData:true, attributes:true,
+          attributeFilter:['aria-busy','hidden','aria-hidden']});
         try {
           run.click();
           const result = await waitFor(() => {
             requireQAPanel(panel);
-            if ((!updated && !ran) || !enabled(panel.querySelector('#qa-run-button'))) return null;
+            if (!lastUpdate || Date.now() - lastUpdate < 300 || !enabled(panel.querySelector('#qa-run-button'))) return null;
             const results = qa();
             return results.ready ? results : null;
           }, 30000);

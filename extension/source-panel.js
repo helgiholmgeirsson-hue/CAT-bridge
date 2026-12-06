@@ -34,6 +34,7 @@
     let choices = [];
     let privateLinks = new Map();
     let serviceChoice = 'both';
+    let profileHelp = false;
 
     function action(label, run) {
       const button = node('button', label);
@@ -82,10 +83,10 @@
       if (pending) {
         box.append(node('p', 'Use ' + pending.email + ' for assignment references?'),
           action('Use this account', async () => { W.acceptConnection(); await afterConnection(); }),
-          action('Choose another account', async () => {
+          action('Use another Chrome profile', () => {
             W.cancelConnection();
+            profileHelp = true;
             render();
-            event('Switch to the Chrome profile for your work account, then reconnect.');
           }));
         return;
       }
@@ -100,7 +101,8 @@
         if (id === 'settingsSourceAccess') box.append(action('Disconnect Google sources', disconnectGoogle));
         return;
       }
-      box.append(node('p', 'Read assignment email, attachments and Drive references. Relevant excerpts are used for AI review.', 'sub'));
+      box.append(node('p', profileHelp ? 'Open CAT Bridge in the Chrome profile for your work mailbox, then connect it here.'
+        : 'Read assignment email, attachments and Drive references. Relevant excerpts are used for AI review.', 'sub'));
       const select = node('select');
       select.setAttribute('aria-label', 'Google sources');
       for (const [value, label] of [['both','Gmail and Drive'], ['mail','Gmail only'], ['drive','Drive only']]) {
@@ -110,12 +112,12 @@
       }
       select.value = serviceChoice;
       select.onchange = () => { serviceChoice = select.value; };
-      box.append(select, action('Connect work account', async () => { await W.connect(serviceChoice); await afterConnectionIfSaved(); }));
-    }
-
-    async function afterConnectionIfSaved() {
-      if (W.pendingConnection()) render();
-      else await afterConnection();
+      box.append(select, action('Connect work account', async () => {
+        profileHelp = false;
+        await W.connect(serviceChoice);
+        if (W.pendingConnection()) render();
+        else await afterConnection();
+      }));
     }
 
     function render() {

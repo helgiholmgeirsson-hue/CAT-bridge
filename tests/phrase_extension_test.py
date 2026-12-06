@@ -65,7 +65,7 @@ def fixture_model(messages, tools):
             'evidence': [{'kind': 'source', 'excerpt': 'Example source 7'}],
         }]}
     assert discovery['mode'] == 'full'
-    assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 3, 'issueCount': 1}
+    assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 3, 'issueCount': 2}
     assert [row['id'] for row in context['segments']] == ['1', '7']
     assert context['references'] == f'Practice brief\n{REFERENCE}'
     assert [row['id'] for row in context['catEvidence']] == ['1', '7']
@@ -86,7 +86,13 @@ def tool_call(name, arguments):
 def fixture_openai(request, timeout):
     assert request.full_url == 'https://api.openai.com/v1/responses'
     body = json.loads(request.data)
-    value = fixture_model(body['input'], body.get('tools', []))
+    try:
+        value = fixture_model(body['input'], body.get('tools', []))
+    except AssertionError:
+        # The service redacts exceptions. Expose fixture assertions only in this synthetic test.
+        import traceback
+        traceback.print_exc()
+        raise
     if value.get('type') != 'function_call':
         submitted=json.loads(body['input'][1]['content'])['data']['segments']
         edits={p['id'] for p in value.get('proposals', [])}
@@ -227,6 +233,8 @@ def run_in_chromium(token):
             expect(panel.locator('#referenceSources')).to_contain_text('Company web page')
             panel.locator('#discoveryMode').select_option('full')
             expect(panel.locator('#referenceSources')).to_contain_text('Danish collection')
+            expect(panel.locator('#referenceIssueList')).to_contain_text('This build cannot search Gmail or Drive.')
+            expect(panel.locator('#referenceIssueList')).to_contain_text('HTTP 403')
             panel_click(panel.locator('#previewTask'))
             expect(panel.locator('#questionTitle')).to_have_text('Accept AI processing terms')
             panel_click(panel.get_by_role('button', name='Accept and continue', exact=True))

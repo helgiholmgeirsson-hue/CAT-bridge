@@ -413,6 +413,7 @@
         if (visited.has(file.id)) return;
         visited.add(file.id);
         const children = await list(`'${file.id}' in parents and trashed = false`, file.id);
+        if (!children.some(item => item.mimeType === folder || supported(item))) issues.push(file.name + ' · No supported references were found in this folder.');
         for (const child of children.filter(supported)) files.set(child.id, child);
         for (const child of children.filter(item => item.mimeType === folder)) {
           if (depth >= 3 || visited.size >= 12) {
@@ -422,6 +423,7 @@
           await register(child, depth + 1);
         }
       } else if (supported(file)) files.set(file.id, file);
+      else issues.push(file.name + ' · This linked file type cannot be read.');
     }
     for (const id of [...ids].slice(0, 8)) {
       try { await register(await json(`${driveHost}/files/${encoded(id)}?fields=${encoded(fields)}&supportsAllDrives=true`, credential, signal, resource(id))); }

@@ -291,7 +291,8 @@ function mountFixtureQA(scroller, editableWarning = false) {
   };
   qaRun.onclick = () => {
     runs++;
-    qaRun.disabled = true;
+    qaRun.disabled = false;
+    qaBody.innerHTML = '<table id="qa-results-table"><tr><th>Warnings</th></tr></table>';
     setTimeout(() => {
       const target = scroller.querySelector('[data-position="6"] .twe_target .te_text_container')?.textContent;
       const warning = editableWarning && (target === '' ? 'Empty target' : target === 'Test typo.' ? 'Spelling' : '');
@@ -312,7 +313,7 @@ function mountFixtureQA(scroller, editableWarning = false) {
           '<tr><td class="seq-no">4</td><td class="type-column">Punctuation</td></tr>');
       };
       qaRun.disabled = false;
-    }, 75);
+    }, 450);
   };
   return {qaRun,qaBody,get runs(){return runs;}};
 }
@@ -446,7 +447,10 @@ async function testPhraseAdapter() {
   populate();
   const qaFixture=mountFixtureQA(scroller);
   check(!adapter.qa().panelOpen, 'Start with QA closed');
-  const qa = await adapter.runQA();
+  const runningQA = adapter.runQA();
+  await wait(100);
+  check(adapter.qa().ready === false, 'An empty result table still loading is not a clean QA result');
+  const qa = await runningQA;
   check(qa.issues.length === 2 && qa.issues[0].id === '3' && qa.issues[1].id === '3'
     && !qa.issues[0].ignored && qa.issues[1].ignored && qa.more && qaFixture.runs===1,
     'Open QA, run it, and wait for fresh warnings');
@@ -459,6 +463,8 @@ async function testPhraseAdapter() {
   ignore.onclick=()=>ignore.closest('tr').querySelector('.type-column').classList.add('qa-ignored');
   await reject(()=>adapter.ignoreVerifiedIssue({...qa.issues[0],message:'Changed'}),'Reject an altered exception');
   check((await adapter.ignoreVerifiedIssue(qa.issues[0])).issues[0].ignored,'Verify the exact native ignore action');
+  qaFixture.qaBody.innerHTML='<p role="status">No QA warnings found.</p>';
+  check(adapter.qa().ready && !adapter.qa().issues.length, 'Recognize a native zero-warning result');
 
   rows[10].nativeTagged=true;
   rows[10].target='Keep the client’s original tone and '+('every supporting word '.repeat(16))+'intact.';
