@@ -1,4 +1,4 @@
-# CAT Bridge 0.6.0
+# CAT Bridge 0.6.1
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -30,9 +30,11 @@ The [startup brief](backend/editor_brief.py) accompanies each AI request. It exp
 
 Segment confirmation is a separate action. Use **Confirm selected** or **Confirm applied edits** to verify and confirm the intended targets. Native **Run Phrase QA** lists warnings and lets you open the affected segments. **Show more** loads additional warnings where available. The writer verifies identity, text, and editability before applying, followed by an exact read-back. Locked, read-only, tagged, and already confirmed rows stay available as Discovery context.
 
+Chat can reveal a named segment, run native Phrase QA, or open the confirmation review for selected, applied, or numbered segments. For example, ask “Could you confirm the targets we just applied?” CAT Bridge shows the intended segments and reports the count Phrase verifies. Review and automatic editing use the existing controls.
+
 ## Local test bundle
 
-Unzip `CAT_Bridge_v0.6.0.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
+Unzip `CAT_Bridge_v0.6.1.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
 
 Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Setup** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Setup for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
 
@@ -43,7 +45,7 @@ Managed builds use an HTTPS CAT Bridge service and an Auth0 native application w
 | Service environment variable | Value |
 | --- | --- |
 | `OPENAI_API_KEY` | Operator-owned API secret, entered on the service only |
-| `CATBRIDGE_MODEL` | API model for the operator’s OpenAI project |
+| `CATBRIDGE_MODEL` | Responses API model for the operator’s OpenAI project. Defaults to `gpt-6.2-astra` at medium reasoning effort. |
 | `CATBRIDGE_OIDC_ISSUER` | Auth0 issuer with trailing slash |
 | `CATBRIDGE_OIDC_AUDIENCE` | Registered API identifier |
 | `CATBRIDGE_OIDC_CLIENT_ID` | Native application’s public client ID |

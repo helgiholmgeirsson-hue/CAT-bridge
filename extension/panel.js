@@ -509,7 +509,7 @@ async function probeOpenAI(path,data={}) {
   const state=$('aiState');
   const tokenField=$('token');
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),25000);
+  const timer=setTimeout(()=>controller.abort(),30000);
   tokenField.disabled=true;
   text(state,'Testing…');
   event('Testing OpenAI with sample text…');
@@ -762,7 +762,7 @@ function reviewSelected() {
   return reviewPhraseConfirmation(rows);
 }
 
-function reviewPhraseConfirmation(rows) {
+function reviewPhraseConfirmation(rows,onVerified) {
   if (!snap?.nativePhrase || snap.jobStatus!=='Accepted') throw Error('Open an accepted Phrase job to confirm segments.');
   if (!rows.length) throw Error('Choose segments in the Segments tab or apply an edit first.');
   const unavailable=rows.find(row=>!C.phraseConfirmable(row,snap.jobStatus));
@@ -774,7 +774,10 @@ function reviewPhraseConfirmation(rows) {
   setQuestion({
     title:`Confirm ${rows.length} Phrase ${rows.length===1?'segment':'segments'}?`,
     detail:`Segments ${names}${extra}. Phrase applies the project’s translation memory and repetition settings.`,
-    actions:[{label:'Confirm segments',primary:true,run:()=>confirmPhraseSegments(rows,attached,rev)}],
+    actions:[{label:'Confirm segments',primary:true,run:async()=>{
+      const result=await confirmPhraseSegments(rows,attached,rev);
+      if (result) onVerified?.(result);
+    }}],
   });
 }
 
@@ -807,15 +810,17 @@ async function confirmPhraseSegments(rows,attached,rev) {
   }
   if (tab!==attached) return;
   render();
-  const report=`Verified ${verified} of ${rows.length} segment confirmations.`;
-  event(report+(problem || (revision!==rev?' Batch stopped.':'')));
+  const report=`Verified ${verified} of ${rows.length} segment confirmations.`
+    +(problem || (revision!==rev?' Batch stopped.':''));
+  event(report);
   bubble('assistant',report);
+  return report;
 }
-async function loadQA(run) {
+async function loadQA(run,showResults=true) {
   if (run) event('Running QA in the editor…');
   const q=await rpc(run?'runQA':'qa');
   renderQA(q);
-  toggle('qa');
+  if (showResults) toggle('qa');
   event(q.ready===false?'Run Phrase QA to load results.':'QA list loaded.');
   return q;
 }
@@ -1016,11 +1021,78 @@ function authorizeAI(plan) {
   });
 }
 
-async function beginRequest(message,rows,mode,warnings,automatic) {
+function captureEditorScope() {
+  const rows=snap.segments;
+  const applied=rows.map(row=>appliedTargets.get(row.id)).filter(Boolean);
+  return {tab, view:snap.viewSignature, rows, selected:chosen(), applied};
+}
+
+async function executeEditorAction(action,plan) {
+  const scope=plan.editorScope;
+  if (!scope || !snap?.nativePhrase || scope.tab!==tab) throw Error('The Phrase action has no attached job.');
+  await validateChatContext();
+  const current=()=>scope.tab===tab && plan.revision===revision;
+  if (!current()) return;
+  if (scope.view!==snap.viewSignature || plan.jobStatus!==snap.jobStatus) {
+    throw Error('The Phrase job status or view changed. Send the instruction again.');
+  }
+  const remember=assistant=>history.push({user:plan.data.message,assistant});
+  let report;
+  switch (action.name) {
+    case 'open_phrase_segment': {
+      const row=scope.rows.find(item=>item.id===action.id);
+      if (!row) throw Error('That segment is outside the current editor results. Scan the Phrase view first.');
+      event('Revealing segment #'+row.id+' in Phrase…');
+      const revealed=await rpc('reveal',{id:row.id,position:row.position});
+      if (revealed.id!==row.id || revealed.position!==row.position) throw Error('Phrase did not verify the requested segment.');
+      report='Revealed segment #'+row.id+' in Phrase.';
+      break;
+    }
+    case 'confirm_phrase_segments': {
+      let rows;
+      if (action.scope==='selected') rows=scope.selected;
+      else if (action.scope==='applied') rows=scope.applied;
+      else if (action.scope==='numbered' && Array.isArray(action.ids) && action.ids.length
+        && action.ids.length<=30 && new Set(action.ids).size===action.ids.length) {
+        rows=action.ids.map(id=>scope.rows.find(row=>row.id===id));
+      }
+      if (!rows?.length || rows.some(row=>!row)) throw Error('Choose the intended segments in the current Phrase view.');
+      const visible=new Map(snap.segments.map(row=>[row.id,row]));
+      if (rows.some(row=>!C.same(row,visible.get(row.id)) || row.position!==visible.get(row.id).position)) {
+        throw Error('The intended targets changed. Review the current segments before confirming.');
+      }
+      return reviewPhraseConfirmation(rows,result=>{if (current()) remember(result);});
+    }
+    case 'run_phrase_qa': {
+      const result=await loadQA(true,false);
+      if (!result.ready) throw Error('Phrase did not verify the QA results.');
+      const count=result.listed??result.issues.length;
+      report=`Ran QA in Phrase. It listed ${count} ${count===1?'finding':'findings'}.`
+        +(result.more?' Open QA to load more findings.':' Open the QA tab for details.');
+      break;
+    }
+    default:
+      throw Error('CAT Bridge does not support that editor action.');
+  }
+  if (!current()) return;
+  remember(report);
+  event(report);
+  bubble('assistant',report);
+}
+
+async function beginRequest(message,rows,mode,{warnings,automatic,chat=false,reviewLimitExceeded=false}={}) {
   const plan=makeRequest(message,rows,mode,warnings);
   if (automatic) {
     plan.automatic=automatic;
     plan.data.automatic=true;
+  }
+  if (chat && snap.nativePhrase) {
+    const scope=plan.editorScope=captureEditorScope();
+    plan.data.editorControls={
+      selected:scope.selected.slice(0,30).map(row=>row.id), selectedCount:scope.selected.length,
+      applied:scope.applied.slice(0,30).map(row=>row.id), appliedCount:scope.applied.length,
+      reviewLimitExceeded,
+    };
   }
   if (mode==='mock') return executeRequest(plan);
   if (!backendConnection && $('token').value.trim()) {
@@ -1035,15 +1107,15 @@ async function beginRequest(message,rows,mode,warnings,automatic) {
 
 function choosePreviewScope(message,rows,mode,warnings) {
   const picked=warnings?[]:rows.filter(row=>selected.has(row.id));
-  const request=list=>beginRequest(message,list,mode,warnings);
+  const request=list=>beginRequest(message,list,mode,{warnings});
   const toProcess=picked.length?picked:rows;
   if (!warnings && selected.size && !picked.length) throw Error('The selection has no editable segments. Change the selection in Segments.');
   if (!toProcess.length) throw Error('No editable segments in the current results. Scan the editor view or review the Segments tab.');
   if (!warnings && snap.nativePhrase && $('editReviewMode').value==='automatic') {
-    return beginRequest(message,toProcess.slice(0,30),mode,warnings,{
+    return beginRequest(message,toProcess.slice(0,30),mode,{warnings,automatic:{
       message, pending:toProcess.slice(30), total:toProcess.length, verified:0,
       scope:snap.viewSignature, started:false,
-    });
+    }});
   }
   if (mode==='mock' || (!picked.length && rows.length<=30) || (picked.length===rows.length && rows.length<=30)) {
     return request(toProcess);
@@ -1099,7 +1171,7 @@ async function send(preview=false) {
     bubble('assistant',`QA found ${q.listed??q.issues.length} listed issues. ${q.more?'Show more in the QA tab for the remaining warnings.':'Review them in the QA tab.'}`);
     return;
   }
-  if (/^confirm all( segments)?$/.test(command)) return confirmDemo();
+  if (snap.demo && /^confirm all( segments)?$/.test(command)) return confirmDemo();
   if (/^confirm (?:the )?selected(?: segments)?$/.test(command)) {
     if (!selected.size) throw Error('Select segments in the Segments tab first.');
     return reviewSelected();
@@ -1140,8 +1212,9 @@ async function send(preview=false) {
   } else if (!rows.length) {
     rows=snap.segments.filter(eligible);
   }
-  if (rows.length>30) throw Error('Select at most 30 segments for this request.');
-  await beginRequest(message,rows,mode);
+  const reviewLimitExceeded=rows.length>30;
+  if (reviewLimitExceeded && !snap.nativePhrase) throw Error('Select at most 30 segments for this request.');
+  await beginRequest(message,reviewLimitExceeded?[]:rows,mode,{chat:true,reviewLimitExceeded});
 }
 
 async function executeRequest(plan) {
@@ -1192,6 +1265,7 @@ async function executeRequest(plan) {
     abort=null;
   }
   if (plan.revision!==revision) return;
+  if (response.editorAction) return executeEditorAction(response.editorAction,plan);
   const assistant=[response.answer,response.question?.prompt].filter(Boolean).join('\n');
   history.push({user:data.message,assistant});
   if (response.answer) bubble('assistant',response.answer);

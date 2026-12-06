@@ -2,13 +2,14 @@
 import os, json, secrets, hmac, re, urllib.request, urllib.error, sys
 import getpass
 import warnings
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from discovery import discover_links, read_pdf_request
-from editor_brief import AUTOMATIC, FOLLOW_UP, SYSTEM, WORKFLOW_GUIDANCE
+from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, SYSTEM, WORKFLOW_GUIDANCE
 ROOT=Path(__file__).parent
 TOKEN=secrets.token_urlsafe(32)
-MODEL=os.getenv('CATBRIDGE_MODEL','gpt-4.1-mini')
+MODEL=os.getenv('CATBRIDGE_MODEL','gpt-6.2-astra')
 KEY=os.getenv('OPENAI_API_KEY','').strip()
 HOST='127.0.0.1'; PORT=8765
 
@@ -47,19 +48,104 @@ class NoProviderRedirect(urllib.request.HTTPRedirectHandler):
 OPENAI_HTTP = urllib.request.build_opener(NoProviderRedirect())
 
 
-def openai_json(messages, timeout=90, max_completion_tokens=None, *, api_key=None):
+@dataclass(frozen=True)
+class EditorCall:
+    name: str
+    arguments: dict
+
+
+def editor_tool(name, description, properties):
+    return {'type': 'function', 'name': name, 'description': description, 'strict': True,
+            'parameters': {'type': 'object', 'properties': properties,
+                           'required': list(properties), 'additionalProperties': False}}
+
+
+EDITOR_TOOLS = {
+    tool['name']: tool for tool in (
+        editor_tool('open_phrase_segment', 'Reveal one explicitly requested segment in Phrase.',
+                    {'id': {'type': 'string', 'description': 'The segment number.'}}),
+        editor_tool('run_phrase_qa', 'Start a new native QA scan in the attached Phrase job.', {}),
+        editor_tool('confirm_phrase_segments', 'Open confirmation review for precisely scoped Phrase segments.',
+                    {'scope': {'type': 'string', 'enum': ['selected', 'applied', 'numbered']},
+                     'ids': {'type': 'array', 'items': {'type': 'string'},
+                             'description': 'Explicit segment numbers for numbered scope, otherwise empty.'}}),
+    )
+}
+
+
+def editor_action_scope(d, context):
+    controls = d.get('editorControls')
+    if controls is None:
+        return {}
+    if not isinstance(controls, dict) or d.get('automatic') is True or not isinstance(context['jobContext'], dict):
+        raise ValueError('Editor actions require direct chat in Phrase.')
+    job = context['jobContext']
+    if job.get('editor') != 'Phrase':
+        raise ValueError('Editor actions require an attached Phrase job.')
+    scope = {}
+    for name in ('selected', 'applied'):
+        ids = controls.get(name)
+        if not isinstance(ids, list) or len(ids) > 30 or not all(segment_number(item) for item in ids):
+            raise ValueError('Invalid Phrase action scope.')
+        count = controls.get(name + 'Count')
+        if type(count) is not int or count < len(ids):
+            raise ValueError('Invalid Phrase action scope.')
+        scope.update({name: ids, name + 'Count': count})
+    scope['reviewLimitExceeded'] = controls.get('reviewLimitExceeded') is True
+    context['editorControls'] = scope
+    return {name: definition for name, definition in EDITOR_TOOLS.items()
+            if name != 'confirm_phrase_segments' or job.get('status') == 'Accepted'}
+
+
+def segment_number(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9]{1,18}', value)
+
+
+def editor_call_result(call, tools, context):
+    args = call.arguments
+    valid = call.name in tools and isinstance(args, dict)
+    if valid and call.name == 'run_phrase_qa':
+        valid = not args
+    elif valid and call.name == 'open_phrase_segment':
+        valid = set(args) == {'id'} and segment_number(args['id'])
+    elif valid and call.name == 'confirm_phrase_segments':
+        ids = args.get('ids')
+        scope = args.get('scope')
+        valid = set(args) == {'scope', 'ids'} and isinstance(ids, list)
+        if valid and scope == 'numbered':
+            valid = 1 <= len(ids) <= 30 and all(segment_number(item) for item in ids) and len(set(ids)) == len(ids)
+        elif valid and scope in ('selected', 'applied'):
+            valid = not ids and context['editorControls'][scope + 'Count'] > 0
+        else:
+            valid = False
+    if not valid:
+        raise ProviderError('api_response_invalid', 'The AI returned an unsupported Phrase action or scope.')
+    return {'mode': 'api', 'editorAction': {'name': call.name, **args}}
+
+
+def openai_json(messages, timeout=90, max_completion_tokens=8192, *, api_key=None, tools=()):
     key = KEY if api_key is None else api_key
     if not key:
         raise ProviderError('api_key_missing', 'Enter your OpenAI API key in CAT Bridge Setup.')
-    body = {'model': MODEL, 'messages': messages, 'response_format': {'type': 'json_object'}, 'store': False}
-    body['max_completion_tokens'] = max_completion_tokens if max_completion_tokens is not None else 8192
+    body = {
+        'model': MODEL, 'store': False, 'max_output_tokens': max_completion_tokens,
+        'input': [
+            {**message, 'role': 'developer'} if message['role'] == 'system' else message
+            for message in messages
+        ],
+        'text': {'format': {'type': 'json_object'}},
+    }
+    if MODEL.startswith(('gpt-6.2-astra', 'gpt-6.2-sol')):
+        body['reasoning'] = {'effort': 'medium'}
+    if tools:
+        body.update(tools=list(tools), parallel_tool_calls=False)
     request = urllib.request.Request(
-        'https://api.openai.com/v1/chat/completions', data=json.dumps(body).encode(),
+        'https://api.openai.com/v1/responses', data=json.dumps(body).encode(),
         headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}, method='POST',
     )
     try:
         with OPENAI_HTTP.open(request, timeout=timeout) as response:
-            completion = json.load(response)
+            response_data = json.load(response)
     except urllib.error.HTTPError as error:
         guidance = {
             401: 'OpenAI rejected the API key. Enter a valid key in CAT Bridge Setup.',
@@ -72,16 +158,26 @@ def openai_json(messages, timeout=90, max_completion_tokens=None, *, api_key=Non
     except (OSError, ValueError):
         raise ProviderError('api_unreachable', 'The backend could not connect to OpenAI or read its response.') from None
     try:
-        return json.loads(completion['choices'][0]['message']['content'])
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise ProviderError('api_response_invalid', 'OpenAI did not return complete JSON output. Try a smaller batch.') from None
+        if response_data['status'] != 'completed':
+            raise ValueError('Incomplete response.')
+        output = response_data['output']
+        calls = [item for item in output if item['type'] == 'function_call']
+        if calls:
+            if not tools or len(calls) != 1 or not isinstance(calls[0]['name'], str):
+                raise ValueError('Unexpected editor tool call.')
+            return EditorCall(calls[0]['name'], json.loads(calls[0]['arguments']))
+        parts = [part['text'] for item in output if item['type'] == 'message'
+                 for part in item['content'] if part['type'] == 'output_text']
+        return json.loads(''.join(parts))
+    except (ValueError, KeyError, TypeError):
+        raise ProviderError('api_response_invalid', 'OpenAI did not return a complete answer. Try a smaller batch.') from None
 
 
 def check_ai(*, api_key=None):
     result = openai_json([
         {'role': 'system', 'content': 'This is a connection test. Return exactly the JSON object {"ok":true}.'},
         {'role': 'user', 'content': 'Test the CAT Bridge connection.'},
-    ], timeout=20, max_completion_tokens=64, api_key=api_key)
+    ], timeout=25, max_completion_tokens=1024, api_key=api_key)
     if not isinstance(result, dict) or result.get('ok') is not True:
         raise ProviderError('api_response_invalid', 'OpenAI answered, but the model did not return the expected test response.')
     return {'ok': True, 'model': MODEL}
@@ -244,15 +340,20 @@ def ai(d):
         if len(json.dumps(context[k],ensure_ascii=False))>50000: raise ValueError('Context too large')
     workflow = d.get('workflow')
     guidance = WORKFLOW_GUIDANCE.get(workflow) if isinstance(workflow, str) else None
-    system = SYSTEM + '\n\n' + (guidance or 'The assigned workflow is unknown. Answer questions only.')
+    tools = editor_action_scope(d, context)
+    system = SYSTEM + '\n\n' + (guidance or 'The assigned linguistic workflow is unknown. Limit linguistic work to questions.')
     if d.get('interactive') is True:
         system += '\n\n' + FOLLOW_UP
     if d.get('automatic') is True:
         system += '\n\n' + AUTOMATIC
+    if tools:
+        system += '\n\n' + OPERATOR
     result = openai_json([
         {'role': 'system', 'content': system},
         {'role': 'user', 'content': json.dumps({'instruction': d['message'], 'data': context}, ensure_ascii=False)},
-    ])
+    ], tools=tools.values())
+    if isinstance(result, EditorCall):
+        return editor_call_result(result, tools, context)
     if not isinstance(result,dict) or not isinstance(result.get('answer'),str) or not isinstance(result.get('proposals'),list): raise ValueError('Invalid AI response shape')
     if d.get('interactive') is True and result.get('question') is not None:
         question = follow_up(result['question'])

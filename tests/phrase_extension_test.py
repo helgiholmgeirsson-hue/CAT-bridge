@@ -17,17 +17,33 @@ JOB_URL = 'https://cloud.memsource.com/web/job/Job99/translate'
 EDITOR_URL = 'https://editor.memsource.com/twe/translation/job/Project1:Job99'
 REFERENCE = 'Prefer everyday words in notices.'
 EDITED_TARGET = ' Gennemset dansk tekst\u00a0her. '
+CONFIRM_COMMAND = 'Could you confirm the target we just put into Phrase?'
+QA_COMMAND = 'Please check what the editor’s built-in quality checks flag now.'
+REVEAL_COMMAND = 'Show me where segment 1 is in the Phrase editor.'
 
 
-def fixture_model(messages):
+def fixture_model(messages, tools):
     system = messages[0]['content']
-    context = json.loads(messages[1]['content'])['data']
+    request = json.loads(messages[1]['content'])
+    context = request['data']
     assert 'CAT Bridge startup brief' in system
     assert context['workflow'] == 'MTPE'
     assert context['targetLang'] == 'da-dk'
     assert context['jobContext']['editor'] == 'Phrase'
     discovery = context['jobContext']['discovery']
     assert discovery['editorScan'] == {'read': 7, 'checked': 7, 'complete': True}
+    instruction = request['instruction']
+    if instruction in (CONFIRM_COMMAND, REVEAL_COMMAND, QA_COMMAND):
+        assert set(tool['name'] for tool in tools) == {
+            'confirm_phrase_segments', 'open_phrase_segment', 'run_phrase_qa',
+        }
+        if instruction == CONFIRM_COMMAND:
+            assert context['editorControls']['applied'] == ['1']
+            return tool_call('confirm_phrase_segments', {'scope': 'applied', 'ids': []})
+        if instruction == REVEAL_COMMAND:
+            return tool_call('open_phrase_segment', {'id': '1'})
+        assert any('Verified 1 of 1 segment confirmations' in entry['assistant'] for entry in context['history'])
+        return tool_call('run_phrase_qa', {})
     if 'Automatic editing is requested.' in system:
         assert discovery['mode'] == 'basic' and discovery['references'] is None
         assert [row['id'] for row in context['segments']] == ['7']
@@ -50,9 +66,41 @@ def fixture_model(messages):
     }]}
 
 
-def install_fixture_routes(context):
+def tool_call(name, arguments):
+    return {'type': 'function_call', 'name': name, 'arguments': json.dumps(arguments)}
+
+
+def fixture_openai(request, timeout):
+    assert request.full_url == 'https://api.openai.com/v1/responses'
+    body = json.loads(request.data)
+    value = fixture_model(body['input'], body.get('tools', []))
+    if value.get('type') != 'function_call':
+        value = {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(value)}]}
+    return BytesIO(json.dumps({'status': 'completed', 'output': [value]}).encode())
+
+
+def install_fixture_routes(context, capture=False):
     fixture_script = (ROOT / 'tests/phrase_adapter_test.js').read_text(encoding='utf-8')
-    editor_html = f'''<!doctype html><body><script>{fixture_script}
+    appearance = '''<style>
+        body { padding: 16px; font: 15px system-ui, sans-serif; color: #172d40; background: #f7f9fc; }
+        #navbar-header-container::before { content: 'Synthetic Phrase editor'; font-size: 24px; font-weight: 750; }
+        .wf-chip { margin: 8px 0; color: #607487; }
+        #job-status-button { color: #12634d; background: #e7f5ed; border: 1px solid #c8e5d4; border-radius: 6px; padding: 6px 10px; }
+        #status-bar-segments { padding: 15px 0; font-weight: 750; }
+        #status-bar-segments::before { content: attr(aria-label); }
+        input { border: 1px solid #c9d5e0; padding: 7px; border-radius: 5px; margin-bottom: 12px; }
+        #twe_translation_table { background: white; border: 1px solid #dce4ec; border-radius: 6px; }
+        .twe_segment { border-bottom: 1px solid #e6ebf0; box-sizing: border-box; }
+        .twe_selected { background: #deedf5; }
+        .twe_position { text-align: center; font-size: 13px; }
+        .twe_confirm_icon button { padding: 2px 4px; }
+        .twe_confirm_icon button::before { content: '○'; color: #607487; }
+        .twe_confirm_icon button[aria-label="Confirmed"]::before { content: '✓'; color: #12634d; font-weight: bold; }
+        #qa-tab, #qa-panel, #right-panel-navigation-tabs { margin-top: 12px; }
+        #qa-results-table { margin-top: 8px; background: white; border: 1px solid #dce4ec; }
+        #qa-results-table td { padding: 5px; }
+    </style>''' if capture else ''
+    editor_html = f'''<!doctype html>{appearance}<body><script>{fixture_script}
     const fixture=mountPhraseFixture({{count:7,persist:true,cat:true}});
     mountFixtureQA(fixture.scroller);
     </script>'''
@@ -72,6 +120,10 @@ def install_fixture_routes(context):
 
 
 def run_in_chromium(token):
+    capture_path = os.getenv('CATBRIDGE_OPERATOR_CAPTURE')
+    capture = Path(capture_path) if capture_path else None
+    if capture:
+        capture.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright, TemporaryDirectory() as temporary:
         temporary = Path(temporary)
         extension = ROOT / 'extension'
@@ -84,12 +136,15 @@ def run_in_chromium(token):
             args=[f'--disable-extensions-except={extension}', f'--load-extension={extension}'],
         )
         try:
-            install_fixture_routes(context)
+            install_fixture_routes(context, capture=bool(capture))
             worker = context.service_workers[0] if context.service_workers else context.wait_for_event('serviceworker')
             extension_id = worker.url.split('/')[2]
             panel = context.new_page()
             panel.goto(f'chrome-extension://{extension_id}/panel.html')
             job = context.new_page()
+            if capture:
+                panel.set_viewport_size({'width': 450, 'height': 760})
+                job.set_viewport_size({'width': 700, 'height': 760})
             job.goto(JOB_URL)
             job.bring_to_front()
             editor = job.frame_locator('iframe')
@@ -99,6 +154,19 @@ def run_in_chromium(token):
                 # The Side Panel's document runs beside the foreground job in Chrome.
                 # Invoke the same handler from a background extension page in the test.
                 locator.evaluate('(element) => element.click()')
+
+            def send(text):
+                job.bring_to_front()
+                panel.locator('#message').fill(text)
+                job.bring_to_front()
+                panel_click(panel.locator('#send'))
+
+            def record(name):
+                if capture:
+                    panel.evaluate('window.scrollTo(0, 0)')
+                    panel.screenshot(path=capture / f'{name}-bridge.png')
+                    job.screenshot(path=capture / f'{name}-phrase.png')
+                    job.bring_to_front()
 
             panel_click(panel.locator('#attach'))
             expect(panel.locator('#status')).to_have_text('Phrase connected')
@@ -145,12 +213,23 @@ def run_in_chromium(token):
             assert first.locator('.twe_target .te_text_container').text_content() == EDITED_TARGET
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
 
-            panel_click(panel.locator('#confirmAppliedEdits'))
+            send(CONFIRM_COMMAND)
             expect(panel.locator('#questionTitle')).to_have_text('Confirm 1 Phrase segment?')
+            expect(panel.locator('#questionDetail')).to_contain_text('#1')
+            expect(editor.locator('#status-bar-segments')).to_have_attribute('aria-label', 'Confirmed 1 segments out of 7')
+            record('01-confirmation-review')
             panel_click(panel.get_by_role('button', name='Confirm segments', exact=True))
             expect(panel.locator('#event')).to_contain_text('Verified 1 of 1 segment confirmations')
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
-            panel_click(panel.locator('#qaTask'))
+            expect(editor.locator('#status-bar-segments')).to_have_attribute('aria-label', 'Confirmed 2 segments out of 7')
+            record('02-confirmed-in-phrase')
+            send(REVEAL_COMMAND)
+            expect(panel.locator('#event')).to_contain_text('Revealed segment #1 in Phrase.')
+            send(QA_COMMAND)
+            expect(panel.locator('#event')).to_contain_text('Ran QA in Phrase. It listed 2 findings.')
+            expect(editor.locator('#qa-results-table')).to_be_visible()
+            record('03-native-qa')
+            panel_click(panel.locator('[data-tab="qa"]'))
             expect(panel.locator('#qaStatus')).to_contain_text('2 listed issue(s)')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
 
@@ -197,7 +276,7 @@ def verify_phrase_extension():
             issues.append('https://company.example/guide · The site returned HTTP 403.')
         return {'sources': sources, 'issues': issues}
 
-    with patch.object(server, 'KEY', 'sk-fixture-only'), patch.object(server, 'openai_json', fixture_model), \
+    with patch.object(server, 'KEY', 'sk-fixture-only'), patch.object(server.OPENAI_HTTP, 'open', fixture_openai), \
             patch.object(server, 'discover_links', linked_references):
         with server.ThreadingHTTPServer((server.HOST, server.PORT), server.Handler) as backend:
             thread = Thread(target=backend.serve_forever, kwargs={'poll_interval': 0.01})
@@ -207,4 +286,4 @@ def verify_phrase_extension():
             finally:
                 backend.shutdown()
                 thread.join()
-    print('Phrase extension workflow passed: cross-origin attachment, explained proposal, exact edit, confirmation, QA, and reopened job.')
+    print('Phrase workflow passed: explained proposal, exact edit, chat-driven confirmation, reveal, native QA, and reopened job.')

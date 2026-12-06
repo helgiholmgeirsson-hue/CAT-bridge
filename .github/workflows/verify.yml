@@ -37,9 +37,16 @@ jobs:
           python -m pip install -r tests/requirements.txt
           python -m playwright install --with-deps chromium
       - name: Verify the unpacked extension and editor adapters
+        env:
+          CATBRIDGE_OPERATOR_CAPTURE: operator-demo
         run: |
           python tests/browser_test.py
           python tests/adapter_test.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Phrase-editor-actions
+          path: operator-demo/
+          if-no-files-found: error
       - name: Package the verified build
         run: python scripts/package.py
       - uses: actions/upload-artifact@v7

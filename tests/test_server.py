@@ -71,9 +71,10 @@ class PairingTests(unittest.TestCase):
         self.assertIn('empty request object', result['error'])
 
     def test_ai_check_calls_the_model_with_sample_text_only(self):
-        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server.OPENAI_HTTP, 'open', new=self.answer_test_request):
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server, 'MODEL', 'gpt-6.2-astra'), \
+                patch.object(server.OPENAI_HTTP, 'open', new=self.answer_test_request):
             status, result = self.post('/test-ai')
-        self.assertEqual((status, result), (200, {'ok': True, 'model': server.MODEL}))
+        self.assertEqual((status, result), (200, {'ok': True, 'model': 'gpt-6.2-astra'}))
 
     def test_ai_check_rejects_project_content_before_calling_openai(self):
         with patch.object(server.OPENAI_HTTP, 'open') as provider:
@@ -82,19 +83,27 @@ class PairingTests(unittest.TestCase):
         provider.assert_not_called()
 
     def answer_test_request(self, request, timeout):
-        self.assertEqual(request.full_url, 'https://api.openai.com/v1/chat/completions')
+        self.assertEqual(request.full_url, 'https://api.openai.com/v1/responses')
         self.assertEqual(request.get_header('Authorization'), 'Bearer test-provider-key')
         data = json.loads(request.data)
-        self.assertEqual(data['messages'][1]['content'], 'Test the CAT Bridge connection.')
+        self.assertEqual(data['input'][1]['content'], 'Test the CAT Bridge connection.')
+        self.assertEqual(data['reasoning'], {'effort': 'medium'})
+        self.assertNotIn('tools', data)
         self.assertFalse(data['store'])
         return self.completion({'ok': True})
 
     @staticmethod
     def completion(value):
-        return BytesIO(json.dumps({'choices': [{'message': {'content': json.dumps(value)}}]}).encode())
+        return PairingTests.response_output({
+            'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(value)}],
+        })
+
+    @staticmethod
+    def response_output(*items):
+        return BytesIO(json.dumps({'status': 'completed', 'output': items}).encode())
 
     def test_openai_key_failure_is_actionable(self):
-        failure = HTTPError('https://api.openai.com/v1/chat/completions', 401, 'Fixture key rejection', None, None)
+        failure = HTTPError('https://api.openai.com/v1/responses', 401, 'Fixture key rejection', None, None)
         with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server.OPENAI_HTTP, 'open', side_effect=failure):
             status, result = self.post('/test-ai')
         self.assertEqual(status, 502)
@@ -118,15 +127,48 @@ class PairingTests(unittest.TestCase):
             status, result = self.post('/chat', body=json.dumps(payload))
         self.assertEqual((status, result['proposals']), (200, [proposal]))
         sent = json.loads(provider.call_args.args[0].data)
-        user = json.loads(sent['messages'][1]['content'])
+        user = json.loads(sent['input'][1]['content'])
         self.assertEqual(user['instruction'], 'Neutral')
         self.assertEqual(user['data']['history'][0]['assistant'], question['prompt'])
-        system = sent['messages'][0]['content']
+        system = sent['input'][0]['content']
         self.assertIn('CAT Bridge startup brief', system)
         self.assertIn('machine translation post-editing assignment', system)
         self.assertIn('exactly one focused question', system)
         self.assertEqual(user['data']['jobContext'], payload['jobContext'])
         self.assertEqual(user['data']['qaWarnings'], payload['qaWarnings'])
+
+    def test_native_phrase_call_uses_a_typed_tool_and_preserves_exact_scope(self):
+        payload = {'message': 'Could you confirm the targets I just applied?', 'mode': 'api',
+                   'authorized': True, 'workflow': 'MTPE', 'segments': [],
+                   'jobContext': {'editor': 'Phrase', 'status': 'Accepted'},
+                   'editorControls': {'selected': [], 'selectedCount': 0, 'applied': ['12'], 'appliedCount': 1}}
+        args = {'scope': 'applied', 'ids': []}
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(
+                server.OPENAI_HTTP, 'open', return_value=self.response_output(
+                    {'type': 'reasoning'},
+                    {'type': 'function_call', 'name': 'confirm_phrase_segments', 'arguments': json.dumps(args)},
+                )) as provider:
+            status, result = self.post('/chat', body=json.dumps(payload))
+        self.assertEqual((status, result['editorAction']), (200, {'name': 'confirm_phrase_segments', **args}))
+        sent = json.loads(provider.call_args.args[0].data)
+        self.assertFalse(sent['parallel_tool_calls'])
+        self.assertEqual({tool['name'] for tool in sent['tools']},
+                         {'open_phrase_segment', 'confirm_phrase_segments', 'run_phrase_qa'})
+        self.assertEqual(json.loads(sent['input'][1]['content'])['data']['editorControls']['applied'], ['12'])
+
+    def test_unavailable_or_unscoped_editor_calls_are_rejected(self):
+        payload = {'message': 'Check the wording.', 'mode': 'api', 'authorized': True, 'segments': [],
+                   'jobContext': {'editor': 'Phrase', 'status': 'Accepted'},
+                   'editorControls': {'selected': [], 'selectedCount': 0, 'applied': [], 'appliedCount': 0}}
+        cases = [
+            ('complete_phrase_job', {}),
+            ('confirm_phrase_segments', {'scope': 'selected', 'ids': []}),
+            ('confirm_phrase_segments', {'scope': 'numbered', 'ids': ['7', '7']}),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name, arguments=args), patch.object(
+                    server, 'openai_json', return_value=server.EditorCall(name, args)):
+                self.assertEqual(self.post('/chat', body=json.dumps(payload))[0], 502)
 
     def test_chat_discards_suggestions_that_repeat_the_current_target(self):
         row = {'id': '1', 'source': 'NIGHT SHIFT', 'target': 'NIGHT SHIFT',
@@ -217,7 +259,7 @@ class PairingTests(unittest.TestCase):
         provider.assert_not_called()
 
     def test_setup_keeps_the_current_key_when_openai_rejects_a_replacement(self):
-        failure = HTTPError('https://api.openai.com/v1/chat/completions', 401, 'Fixture key rejection', None, None)
+        failure = HTTPError('https://api.openai.com/v1/responses', 401, 'Fixture key rejection', None, None)
         with patch.object(server, 'KEY', 'sk-current-fixture-key'), patch.object(server.OPENAI_HTTP, 'open', side_effect=failure):
             status, result = self.post('/configure-ai', body='{"apiKey":"sk-rejected-fixture-key"}')
             self.assertEqual((status, result['code']), (502, 'api_key_invalid'))
