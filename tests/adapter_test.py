@@ -62,6 +62,7 @@ try:
         managed.set_viewport_size({'width': 320, 'height': 620})
         managed.goto('http://127.0.0.1:8765/demo')
         managed.set_content((root/'extension/panel.html').read_text())
+        managed.add_style_tag(path=root/'extension/panel.css')
         for script in ('proposal_preview_test.js','workspace_test.js'):
             managed.evaluate((root/'tests'/script).read_text())
         managed.evaluate('mockManagedPanel()')
