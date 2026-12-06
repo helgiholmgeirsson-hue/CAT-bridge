@@ -53,6 +53,20 @@ class HostedService(unittest.TestCase):
             self.assertEqual(self.post()[0], '200 OK')
         self.assertEqual(self.post()[0], '429 Too Many Requests')
 
+    def test_setup_mode_exposes_health_and_blocks_project_requests(self):
+        with patch.dict('os.environ', {'CATBRIDGE_SETUP_MODE': '1'}, clear=True), patch.object(
+            hosted, 'AccountVerifier',
+        ) as verifier, patch.object(server, 'ai') as provider:
+            self.api = hosted.create_app()
+            respond = Mock()
+            health = b''.join(self.api({'REQUEST_METHOD': 'GET', 'PATH_INFO': '/health'}, respond))
+            self.assertEqual(json.loads(health), {'ok': True, 'mode': 'setup'})
+            self.assertEqual(respond.call_args.args[0], '200 OK')
+            for path in ('/pair', '/chat', '/test-ai', '/discover-links'):
+                self.assertEqual(self.post(path)[0], '503 Service Unavailable')
+            verifier.assert_not_called()
+            provider.assert_not_called()
+
 
 class SignedClaims(unittest.TestCase):
     def test_verifies_signature_and_expected_issuer_audience_and_client(self):

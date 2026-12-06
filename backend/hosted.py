@@ -156,7 +156,22 @@ class ManagedAPI:
             self.limits.inflight.release()
 
 
+def setup_app(request, respond):
+    health = request.get('REQUEST_METHOD') == 'GET' and request.get('PATH_INFO') == '/health'
+    payload = {'ok': True, 'mode': 'setup'} if health else {
+        'code': 'service_not_configured', 'error': 'CAT Bridge is waiting for managed sign-in and AI setup.',
+    }
+    data = json.dumps(payload).encode('utf-8')
+    respond('200 OK' if health else '503 Service Unavailable', [
+        ('Content-Type', 'application/json; charset=utf-8'), ('Content-Length', str(len(data))),
+        ('Cache-Control', 'no-store'), ('X-Content-Type-Options', 'nosniff'),
+    ])
+    return [data]
+
+
 def create_app():
+    if os.getenv('CATBRIDGE_SETUP_MODE') == '1':
+        return setup_app
     issuer, audience, client, origins = [os.getenv('CATBRIDGE_' + name, '').strip() for name in (
         'OIDC_ISSUER', 'OIDC_AUDIENCE', 'OIDC_CLIENT_ID', 'EXTENSION_ORIGINS')]
     if not all((issuer, audience, client, origins, server.KEY)):

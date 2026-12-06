@@ -29,14 +29,14 @@ def public(key, pattern):
     return value
 
 
-def configured_extension():
+def configured_extension(managed=False):
     manifest = json.loads((ROOT / 'extension/manifest.json').read_text(encoding='utf-8'))
     config = {}
     api = os.getenv('CATBRIDGE_HOSTED_API', '').strip()
     issuer = os.getenv('CATBRIDGE_OIDC_ISSUER', '').strip()
     audience = os.getenv('CATBRIDGE_OIDC_AUDIENCE', '').strip()
     client = public('OIDC_CLIENT_ID', r'[\w.-]{5,200}')
-    if any((api, issuer, audience, client)):
+    if managed or any((api, issuer, audience, client)):
         if not all((api, issuer, audience, client)) or len(audience) > 200 or not audience.isprintable():
             raise ValueError('Set all four managed API and identity settings.')
         api, issuer = https_origin(api), https_origin(issuer)
@@ -54,6 +54,8 @@ def configured_extension():
         ]}
     extension_id = None
     encoded = os.getenv('CATBRIDGE_EXTENSION_PUBLIC_KEY', '').strip()
+    if managed and not encoded:
+        encoded = (ROOT / 'scripts/pilot-extension-public-key.txt').read_text(encoding='ascii').strip()
     if encoded:
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
         der = base64.b64decode(encoded, validate=True)
@@ -73,24 +75,28 @@ def configured_extension():
     return manifest, assets, extension_id
 
 
-def package(output):
-    manifest, assets, extension_id = configured_extension()
+def package(output, managed=False):
+    manifest, assets, extension_id = configured_extension(managed)
     output.mkdir(parents=True, exist_ok=True)
     version = manifest['version']
-    store = output / f'CAT_Bridge_Chrome_v{version}.zip'
-    install = output / f'CAT_Bridge_v{version}.zip'
+    flavor = 'Managed' if managed else 'Chrome'
+    store = output / f'CAT_Bridge_{flavor}_v{version}.zip'
     with ZipFile(store, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(assets.items()):
             archive.writestr(name, data)
-    extras = [ROOT / name for name in ('README.md', 'PRIVACY.md', 'START-WINDOWS.bat')]
-    extras += [ROOT / 'backend' / name for name in ('server.py', 'editor_brief.py', 'discovery.py', 'hosted.py', 'demo.html',
-                                                   'requirements-hosted.txt', 'Dockerfile')]
-    with ZipFile(install, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
-        for name, data in sorted(assets.items()):
-            archive.writestr('catbridge/extension/' + name, data)
-        for path in extras:
-            archive.write(path, 'catbridge/' + path.relative_to(ROOT).as_posix())
-    for path in (install, store):
+    archives = [store]
+    if not managed:
+        install = output / f'CAT_Bridge_v{version}.zip'
+        extras = [ROOT / name for name in ('README.md', 'PRIVACY.md', 'START-WINDOWS.bat')]
+        extras += [ROOT / 'backend' / name for name in ('server.py', 'editor_brief.py', 'discovery.py', 'hosted.py', 'demo.html',
+                                                       'requirements-hosted.txt', 'Dockerfile')]
+        with ZipFile(install, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
+            for name, data in sorted(assets.items()):
+                archive.writestr('catbridge/extension/' + name, data)
+            for path in extras:
+                archive.write(path, 'catbridge/' + path.relative_to(ROOT).as_posix())
+        archives.append(install)
+    for path in archives:
         with ZipFile(path) as archive:
             if archive.testzip() is not None:
                 raise RuntimeError('Could not verify ' + path.name)
@@ -103,4 +109,6 @@ def package(output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'dist')
-    package(parser.parse_args().output)
+    parser.add_argument('--managed', action='store_true', help='Build only the managed extension with a fixed pilot ID.')
+    args = parser.parse_args()
+    package(args.output, args.managed)

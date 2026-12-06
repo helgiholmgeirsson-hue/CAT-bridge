@@ -55,7 +55,14 @@ Managed builds use an HTTPS CAT Bridge service and an Auth0 native application w
 
 Build the managed container with `docker build -f backend/Dockerfile .`. Run it behind the hosting provider’s HTTPS ingress and use `/health` as the health check. The bundled configuration uses a single worker with a shared in-process rate limit. Use a shared rate limiter before scaling to multiple instances. Configure API spending limits in the operator’s OpenAI project. Account session tokens are checked per request. The managed service keeps project material in memory while it handles the request and uses responses with cache disabled.
 
-Set the public build variables `CATBRIDGE_HOSTED_API`, `CATBRIDGE_OIDC_ISSUER`, `CATBRIDGE_OIDC_AUDIENCE`, and `CATBRIDGE_OIDC_CLIENT_ID` before running `python scripts/package.py`. Add `CATBRIDGE_GOOGLE_CHROME_CLIENT_ID` to include Gmail and Drive. Use the actual Chrome extension ID when configuring the Google Chrome Extension OAuth client and enable the Gmail and Drive APIs. `CATBRIDGE_EXTENSION_PUBLIC_KEY` optionally includes the registered extension’s base64 DER public key for a stable unpacked test ID. The script validates the public key before including it and prints the extension origin and sign-in callback.
+For initial hosting setup, set `CATBRIDGE_SETUP_MODE=1`. The service returns its setup state at `/health` and rejects project requests until you remove that setting and deploy with the live settings above. Keep `OPENAI_API_KEY` in the hosting provider’s secret environment.
+
+For a keyless pilot ZIP, set the public build variables `CATBRIDGE_HOSTED_API`, `CATBRIDGE_OIDC_ISSUER`, `CATBRIDGE_OIDC_AUDIENCE`, and `CATBRIDGE_OIDC_CLIENT_ID`, then run `python scripts/package.py --managed`. This builds just the extension and defaults to the fixed pilot identity.
+
+- Pilot extension origin `chrome-extension://blmmebeolggmmhpdhpilacdjacgomjjc`
+- Pilot sign-in callback `https://blmmebeolggmmhpdhpilacdjacgomjjc.chromiumapp.org/signin`
+
+Use the registered extension’s base64 DER public key in `CATBRIDGE_EXTENSION_PUBLIC_KEY` for the store identity. The build prints the extension origin and sign-in callback. Add `CATBRIDGE_GOOGLE_CHROME_CLIENT_ID` to include Gmail and Drive. Use the actual extension ID when configuring the separate Google Chrome Extension OAuth client for those sources.
 
 The Chrome Web Store ZIP has `manifest.json` at its root. For a managed release, test with the final extension ID, configured OAuth app, and a permitted live job. Publish the [data handling notice](PRIVACY.md) under your product domain and complete the store listing and any Google OAuth verification required by your scopes before opening the managed build to users. [Chrome Web Store publishing](https://developer.chrome.com/docs/webstore/publish) · [Google API user data requirements](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)
 
