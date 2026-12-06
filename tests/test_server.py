@@ -1,0 +1,212 @@
+import json
+import sys
+import threading
+import unittest
+from http.client import HTTPConnection
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'backend'))
+import server
+
+class Tests(unittest.TestCase):
+ def test_origin(self):
+  self.assertTrue(server.approved_origin('chrome-extension://'+'a'*32));self.assertFalse(server.approved_origin('https://evil.example'));self.assertFalse(server.approved_origin(None))
+ def test_validation(self):
+  with self.assertRaises(ValueError):server.valid_request({'message':'test','segments':[{'id':'abc'}]})
+  with self.assertRaises(ValueError):server.valid_request({'message':'test','segments':[{}]*31})
+ def test_mock(self):
+  s={'id':'1','source':'Save','target':'Gem','locked':False,'confirmed':False,'tagged':False};d=server.valid_request({'message':'process remaining','segments':[s]});self.assertEqual(len(server.mock(d)['proposals']),1);d['segments'][0]['locked']=True;self.assertEqual(server.mock(d)['proposals'],[])
+
+
+class PairingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.backend = server.ThreadingHTTPServer((server.HOST, 0), server.Handler)
+        cls.thread = threading.Thread(target=cls.backend.serve_forever, kwargs={'poll_interval': 0.01})
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.backend.shutdown()
+        cls.backend.server_close()
+        cls.thread.join(timeout=3)
+
+    def post(self, path='/pair', *, token=server.TOKEN, origin='chrome-extension://' + 'a' * 32, body='{}'):
+        conn = HTTPConnection(*self.backend.server_address, timeout=3)
+        headers = {
+            'Host': f'{server.HOST}:{server.PORT}',
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json',
+        }
+        if origin is not None:
+            headers['Origin'] = origin
+        try:
+            conn.request('POST', path, body=body, headers=headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
+    def test_pairing_reports_configuration_only(self):
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server, 'ai') as provider:
+            status, result = self.post()
+        provider.assert_not_called()
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {'ok': True, 'apiConfigured': True, 'model': server.MODEL})
+
+    def test_pairing_rejects_stale_token_and_other_origins(self):
+        status, result = self.post(token='old-pairing-token')
+        self.assertEqual((status, result['code']), (403, 'pairing_token_mismatch'))
+        for origin in (None, 'https://example.test'):
+            with self.subTest(origin=origin):
+                status, result = self.post(origin=origin)
+                self.assertEqual((status, result['code']), (403, 'extension_origin_required'))
+
+    def test_pairing_accepts_an_empty_object_only(self):
+        status, result = self.post(body='{"message":"sample"}')
+        self.assertEqual(status, 400)
+        self.assertIn('empty request object', result['error'])
+
+    def test_ai_check_calls_the_model_with_sample_text_only(self):
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server.OPENAI_HTTP, 'open', new=self.answer_test_request):
+            status, result = self.post('/test-ai')
+        self.assertEqual((status, result), (200, {'ok': True, 'model': server.MODEL}))
+
+    def test_ai_check_rejects_project_content_before_calling_openai(self):
+        with patch.object(server.OPENAI_HTTP, 'open') as provider:
+            status, _ = self.post('/test-ai', body='{"segments":["synthetic example"]}')
+        self.assertEqual(status, 400)
+        provider.assert_not_called()
+
+    def answer_test_request(self, request, timeout):
+        self.assertEqual(request.full_url, 'https://api.openai.com/v1/chat/completions')
+        self.assertEqual(request.get_header('Authorization'), 'Bearer test-provider-key')
+        data = json.loads(request.data)
+        self.assertEqual(data['messages'][1]['content'], 'Test the CAT Bridge connection.')
+        self.assertFalse(data['store'])
+        return self.completion({'ok': True})
+
+    @staticmethod
+    def completion(value):
+        return BytesIO(json.dumps({'choices': [{'message': {'content': json.dumps(value)}}]}).encode())
+
+    def test_openai_key_failure_is_actionable(self):
+        failure = HTTPError('https://api.openai.com/v1/chat/completions', 401, 'Fixture key rejection', None, None)
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server.OPENAI_HTTP, 'open', side_effect=failure):
+            status, result = self.post('/test-ai')
+        self.assertEqual(status, 502)
+        self.assertIn('OpenAI rejected the API key', result['error'])
+        self.assertNotIn('Fixture key rejection', result['error'])
+
+    def test_chat_asks_one_question_before_returning_proposals(self):
+        row = {'id': '1', 'source': 'Practice text', 'target': 'Prøvetekst', 'locked': False, 'confirmed': False, 'tagged': False}
+        payload = {'message': 'Post-edit this example.', 'mode': 'api', 'authorized': True,
+                   'interactive': True, 'workflow': 'MTPE', 'segments': [row],
+                   'jobContext': {'editor': 'Phrase', 'coverage': 'mounted', 'totalRows': 3},
+                   'qaWarnings': [{'id': '1', 'message': 'Sample warning'}]}
+        question = {'prompt': 'Which voice should I use?', 'choices': ['Neutral', 'Informal']}
+        proposal = {'id': '1', 'target': 'Eksempeltekst', 'reason': 'More natural wording'}
+        completions = [self.completion({'answer': '', 'question': question, 'proposals': [proposal]}),
+                       self.completion({'answer': 'One correction.', 'proposals': [proposal]})]
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(server.OPENAI_HTTP, 'open', side_effect=completions) as provider:
+            status, result = self.post('/chat', body=json.dumps(payload))
+            self.assertEqual((status, result['question'], result['proposals']), (200, question, []))
+            payload.update(message='Neutral', history=[{'user': payload['message'], 'assistant': question['prompt']}])
+            status, result = self.post('/chat', body=json.dumps(payload))
+        self.assertEqual((status, result['proposals']), (200, [proposal]))
+        sent = json.loads(provider.call_args.args[0].data)
+        user = json.loads(sent['messages'][1]['content'])
+        self.assertEqual(user['instruction'], 'Neutral')
+        self.assertEqual(user['data']['history'][0]['assistant'], question['prompt'])
+        self.assertIn('machine translation post-editing assignment', sent['messages'][0]['content'])
+        self.assertEqual(user['data']['jobContext'], payload['jobContext'])
+        self.assertEqual(user['data']['qaWarnings'], payload['qaWarnings'])
+
+    def test_chat_keeps_evidence_from_the_submitted_job_context(self):
+        row = {'id': '1', 'source': 'Shop the example', 'target': 'Køb eksemplet',
+               'locked': False, 'confirmed': False, 'tagged': False}
+        payload = {'message': 'Review this example.', 'mode': 'api', 'authorized': True,
+                   'workflow': 'Revision', 'segments': [row],
+                   'references': 'Example style guide\nUse Shop for retail links.',
+                   'qaWarnings': [{'id': '1', 'message': 'Term not used'}, {'id': '2', 'message': 'Extra space'}]}
+        suggestion = {'id': '1', 'target': 'Shop eksemplet', 'reason': 'Use the approved wording for links.',
+                      'evidence': [
+                          {'kind': 'reference', 'excerpt': 'Use Shop for retail links.'},
+                          {'kind': 'reference', 'excerpt': 'An invented rule.'},
+                          {'kind': 'qa', 'excerpt': 'Extra space'},
+                          {'kind': 'source', 'excerpt': 'Shop the example'},
+                          {'kind': 'qa', 'excerpt': 'Term not used'},
+                      ]}
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(
+            server.OPENAI_HTTP, 'open', return_value=self.completion({'answer': '', 'proposals': [suggestion]}),
+        ):
+            status, result = self.post('/chat', body=json.dumps(payload))
+        self.assertEqual(status, 200)
+        self.assertEqual(result['proposals'][0]['evidence'], [
+            {'kind': 'reference', 'excerpt': 'Use Shop for retail links.', 'line': 2},
+            {'kind': 'source', 'excerpt': 'Shop the example'},
+            {'kind': 'qa', 'excerpt': 'Term not used'},
+        ])
+
+    def test_cat_evidence_is_tied_to_its_segment(self):
+        rows = [dict(id=str(n), source='Example', target='Eksempel', locked=False, confirmed=False, tagged=False)
+                for n in (1, 2)]
+        context = [
+            {'id': '1', 'note': '', 'matches': [{'type': 'TB', 'score': 'TB', 'source': 'Model', 'target': 'Godkendt model'}]},
+            {'id': '2', 'note': 'Guide for a different segment.', 'matches': []},
+        ]
+        payload = {'message': 'Review.', 'mode': 'api', 'authorized': True, 'workflow': 'Revision',
+                   'segments': rows, 'catEvidence': context}
+        response = {'answer': '', 'proposals': [{'id': '1', 'target': 'Godkendt model', 'reason': 'Approved term.',
+            'evidence': [{'kind': 'cat', 'excerpt': 'Guide for a different segment.'},
+                         {'kind': 'cat', 'excerpt': 'Godkendt model'}]}]}
+        with patch.object(server, 'openai_json', return_value=response) as provider:
+            status, result = self.post('/chat', body=json.dumps(payload))
+            sent = json.loads(provider.call_args.args[0][1]['content'])['data']
+            self.assertEqual(sent['catEvidence'], context)
+            self.assertEqual(status, 200)
+            self.assertEqual(result['proposals'][0]['evidence'], [
+                {'kind': 'cat', 'resource': 'TB', 'excerpt': 'Godkendt model'},
+            ])
+            provider.reset_mock()
+            context[0]['id'] = '8'
+            self.assertEqual(self.post('/chat', body=json.dumps(payload))[0], 400)
+            provider.assert_not_called()
+
+    def test_paired_setup_uses_a_tested_key_for_the_session(self):
+        key = 'sk-synthetic-fixture-key'
+        replies = [self.completion({'ok': True}), self.completion({'ok': True})]
+        with patch.object(server, 'KEY', ''), patch.object(server.OPENAI_HTTP, 'open', side_effect=replies) as provider:
+            status, configured = self.post('/configure-ai', body=json.dumps({'apiKey': key}))
+            self.assertEqual((status, configured), (200, {'ok': True, 'apiConfigured': True, 'model': server.MODEL}))
+            self.assertEqual(self.post()[1], configured)
+            self.assertEqual(self.post('/test-ai')[0], 200)
+        self.assertEqual(provider.call_count, 2)
+        for call in provider.call_args_list:
+            sent_request = call.args[0]
+            self.assertEqual(sent_request.get_header('Authorization'), 'Bearer ' + key)
+            self.assertNotIn(key, sent_request.data.decode())
+
+    def test_setup_rejects_key_ids_and_invalid_pairing(self):
+        with patch.object(server.OPENAI_HTTP, 'open') as provider:
+            status, result = self.post('/configure-ai', body='{"apiKey":"key_fixture_identifier"}')
+            self.assertEqual(status, 400)
+            self.assertIn('This is a key ID', result['error'])
+            self.assertNotIn('key_fixture_identifier', result['error'])
+            body = '{"apiKey":"sk-synthetic-fixture-key"}'
+            self.assertEqual(self.post('/configure-ai', body=body, token='old-pairing-token')[0], 403)
+            self.assertEqual(self.post('/configure-ai', body=body, origin='https://example.test')[0], 403)
+        provider.assert_not_called()
+
+    def test_setup_keeps_the_current_key_when_openai_rejects_a_replacement(self):
+        failure = HTTPError('https://api.openai.com/v1/chat/completions', 401, 'Fixture key rejection', None, None)
+        with patch.object(server, 'KEY', 'sk-current-fixture-key'), patch.object(server.OPENAI_HTTP, 'open', side_effect=failure):
+            status, result = self.post('/configure-ai', body='{"apiKey":"sk-rejected-fixture-key"}')
+            self.assertEqual((status, result['code']), (502, 'api_key_invalid'))
+            self.assertEqual(server.KEY, 'sk-current-fixture-key')
+
+
+if __name__=='__main__':unittest.main()

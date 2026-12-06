@@ -1,0 +1,396 @@
+// Reusable editor fixture with invented segments and formatting markers.
+function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, jobTotal=count}={}) {
+  document.title = 'Winter shop-en-da_dk-MTP.mxliff - CAT web editor';
+  document.body.innerHTML = `
+    <header id="navbar-header-container"><div class="wf-chip">MT Post-Editing</div></header>
+    <button id="job-status-button">Accepted</button>
+    <div id="status-bar-segments"></div>
+    <input id="filter-text-source" placeholder="Filter source (en)"><input id="filter-text-target" placeholder="Filter target (da-dk)">
+    <div role="table" id="twe_translation_table" aria-rowcount="${count}">
+      <div id="translation-table-virtual-scroll" style="height:180px;overflow-y:scroll">
+        <div id="virtual-content" style="height:${count*30}px;position:relative"></div>
+      </div>
+    </div>
+    <div id="qa-tab"><button aria-label="QA">QA</button></div>
+    <div id="qa-panel" hidden>
+      <button id="qa-run-button">Run all checks</button>
+      <div class="qa-panel-body">Run selected QA checks via the button above</div>
+    </div>${cat ? `<div id="right-panel-navigation-tabs"><button aria-label="CAT">CAT</button></div>
+      <div id="cat-panel-content" hidden><p>Select a segment to see matches and suggestions from your resources</p></div>
+      <button id="context-note-tab" role="tab" aria-selected="false">Context note</button>
+      <button id="in-ctx-preview-tab" role="tab" aria-selected="true">Preview</button>
+      <div id="context-note-content" hidden></div>` : ''}`;
+  const scroller = document.getElementById('translation-table-virtual-scroll');
+  const canvas = document.getElementById('virtual-content');
+  const segmentStatus = document.getElementById('status-bar-segments');
+  // QWebEngine can run this fixture without a compositor or a visible viewport.
+  const hiddenViewport = innerWidth === 0 || innerHeight === 0;
+  let revealedTarget = null;
+  if (hiddenViewport) {
+    Object.defineProperty(window, 'innerWidth', {configurable: true, value: 900});
+    Object.defineProperty(window, 'innerHeight', {configurable: true, value: 600});
+    scroller.getBoundingClientRect = () => ({left: 0, right: 900, top: 0, bottom: 180});
+    document.elementFromPoint = () => revealedTarget;
+  }
+  const rows = Array.from({length: 95}, (_, index) => ({
+    source: 'Example source ' + (index + 1), target: 'Eksempel ' + (index + 1),
+  }));
+  rows[0] = {source: ' Exact space\u00a0before this. ', target: ' Præcis luft\u00a0her. '};
+  rows[2] = {source: 'Save up to 50% today.', target: 'Spar op til 50 % i dag.'};
+  rows[6].target = '';
+  rows[7].partialSelection = true;
+  rows[8].ignorePaste = true;
+  rows[9].trimPaste = true;
+  rows.length=count;
+  const storageKey='catbridge-test-job';
+  if (persist) {
+    const saved=JSON.parse(localStorage.getItem(storageKey)??'null');
+    if (saved) rows.splice(0,rows.length,...saved);
+  }
+  function save() {
+    if (persist) localStorage.setItem(storageKey,JSON.stringify(rows));
+  }
+  const pastes = [];
+  const blurs = [];
+  const confirmations = [];
+  let editorSelection = new Set();
+  let activeSource = null;
+  let catRequest = 0;
+  let statusClicks = 0;
+  const catPane = document.getElementById('cat-panel-content');
+  const notePane = document.getElementById('context-note-content');
+  if (cat) {
+    document.querySelector('#right-panel-navigation-tabs button').onclick = () => { catPane.hidden = false; };
+    const noteTab = document.getElementById('context-note-tab');
+    const previewTab = document.getElementById('in-ctx-preview-tab');
+    const showNotes = open => {
+      notePane.hidden = !open;
+      noteTab.setAttribute('aria-selected', String(open));
+      previewTab.setAttribute('aria-selected', String(!open));
+    };
+    noteTab.onclick = () => showNotes(true);
+    previewTab.onclick = () => showNotes(false);
+  }
+  document.getElementById('job-status-button').addEventListener('click', () => statusClicks++);
+  function showCAT(index) {
+    activeSource = index;
+    for (const row of canvas.querySelectorAll('.twe_segment')) {
+      row.classList.toggle('twe_active', Number(row.dataset.position) === index);
+    }
+    notePane.textContent = index === 0 ? 'Use the approved Danish wording.' : '';
+    const request = ++catRequest;
+    if (index + 1 === staleAt) return;
+    catPane.innerHTML = '<p>No matches or suggestions for this segment</p>';
+    if (index === 2) return;
+    setTimeout(() => {
+      if (request !== catRequest) return;
+      catPane.innerHTML = `<table class="twe_cat_table"><tbody>
+        <tr data-type="TM"><td class="memory-result-text">Example ${index+1}</td>
+        <td class="memory-result">101</td><td class="memory-result-text">TM target ${index+1}</td></tr>
+        ${index === 0 ? '<tr data-type="TB"><td class="memory-result-text">Memory</td><td class="memory-result">TB</td><td class="memory-result-text">Oversættelseshukommelse</td></tr>' : ''}
+      </tbody></table>`;
+    }, 255);
+  }
+  function populate() {
+    const confirmedCount=rows.filter((row,index)=>row.confirmed||index===4).length;
+    segmentStatus.setAttribute('aria-label',`Confirmed ${confirmedCount} segments out of ${jobTotal}`);
+    const first = Math.max(0, Math.floor(scroller.scrollTop / 30) - 2);
+    const nodes = [];
+    for (let index = first; index < Math.min(rows.length, first + 12); index++) {
+      const el = document.createElement('div');
+      el.className = editorSelection.has(index) ? 'twe_segment twe_selected' : 'twe_segment';
+      if (index === activeSource) el.classList.add('twe_active');
+      el.dataset.position = String(index);
+      el.style.cssText = 'height:30px;width:100%;display:grid;align-items:center;grid-template-columns:30px 1fr 1fr 20px 20px;position:absolute;top:' + (index * 30) + 'px';
+      el.innerHTML = `<span class="twe_position">${index+1}</span>
+        <div class="text-area-source-container"><div class="te_text_container"></div></div>
+        <div class="twe_target ${index===1?'read-only':''}"><div class="te_text_container" style="min-height:20px;white-space:pre-wrap"></div><input class="twe-main-input" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></div>
+        <span class="lock_icon" aria-label="${index===3?'Locked':index===5?'Unknown':'Unlocked'}"></span>
+        <div class="twe_confirm_icon"><button aria-label="${index===4||rows[index].confirmed?'Confirmed':'Not confirmed'}"></button></div>`;
+      const source = el.querySelector('.text-area-source-container .te_text_container');
+      const target = el.querySelector('.twe_target .te_text_container');
+      const input = el.querySelector('input.twe-main-input');
+      el.querySelector('.twe_position').onclick = () => {
+        if (rows[index].rejectSelection) return;
+        editorSelection = new Set([index]);
+        for (const selected of canvas.querySelectorAll('.twe_selected')) selected.classList.remove('twe_selected');
+        el.classList.add('twe_selected');
+      };
+      const confirm = el.querySelector('.twe_confirm_icon button');
+      confirm.onclick = () => {
+        confirmations.push({id:index+1, selected:[...editorSelection].map(position=>position+1)});
+        // A scroll can replace the mounted row while confirmation is pending.
+        populate();
+        setTimeout(() => {
+          rows[index].confirmed = true;
+          save();
+          populate();
+          if (rows[index].hideAfterConfirmation) {
+            document.getElementById('twe_translation_table').setAttribute('aria-rowcount','94');
+            canvas.querySelector(`[data-position="${index}"]`)?.remove();
+          }
+        }, 75);
+      };
+      if (hiddenViewport) {
+        target.getBoundingClientRect = () => ({left: 200, right: 500, top: 30, bottom: 50, width: 300, height: 20});
+        el.scrollIntoView = () => { revealedTarget = target; };
+      }
+      source.textContent = rows[index].source;
+      if (cat) source.addEventListener('mousedown', () => showCAT(index));
+      function renderTarget() {
+        const run = document.createElement('span');
+        run.className = 'te_txt';
+        run.textContent = rows[index].target;
+        target.textContent = '';
+        target.append(run);
+      }
+      renderTarget();
+      target.addEventListener('mousedown', () => input.focus({preventScroll:true}));
+      input.addEventListener('keydown', event => {
+        if (!(event.ctrlKey || event.metaKey) || event.code !== 'KeyA') return;
+        event.preventDefault();
+        const span = target.firstElementChild;
+        if (rows[index].partialSelection) {
+          const rest = span.cloneNode(true);
+          rest.textContent = span.textContent.slice(1);
+          span.textContent = span.textContent.slice(0,1);
+          span.after(rest);
+        }
+        span.classList.add('te_highlight_selection');
+      });
+      input.addEventListener('paste', event => {
+        pastes.push(index+1);
+        event.preventDefault();
+        if (rows[index].ignorePaste) return;
+        const text = event.clipboardData.getData('text/plain');
+        rows[index].target = rows[index].trimPaste ? text.trim() : text;
+        renderTarget();
+      });
+      const nativeBlur = input.blur.bind(input);
+      input.blur = () => { blurs.push(index+1); save(); nativeBlur(); };
+      if (index === 2) {
+        source.innerHTML = `<span class="te_tag te_tag_open" data-tag-id="1" data-tag-content="{1&gt;" data-tag-type="Font" title='Type: Font Content: &lt;Font html:Color="#FF0000"&gt;'>1<span>private label</span></span><span class="te_txt">Save up to </span><span class="te_tag te_tag_close" data-tag-id="1" data-tag-content="&lt;1}">1</span><span class="te_txt">50% today.</span>`;
+      }
+      nodes.push(el);
+    }
+    canvas.textContent = '';
+    canvas.append(...nodes);
+  }
+  scroller.addEventListener('scroll', populate);
+  // Keep the fixture's virtualizer deterministic in hidden browser test views.
+  const nativeScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  Object.defineProperty(scroller, 'scrollTop', {
+    get() { return nativeScroll.get.call(this); },
+    set(value) { nativeScroll.set.call(this, value); populate(); },
+  });
+  populate();
+  return {
+    canvas, scroller, rows, pastes, blurs, confirmations, populate,
+    select(positions) { editorSelection=new Set(positions); populate(); },
+    get statusClicks() { return statusClicks; },
+  };
+}
+
+async function testPhraseDiscovery() {
+  const url = 'https://editor.memsource.com/twe/translation/job/Project1:Discovery';
+  const fixture = mountPhraseFixture({count: 13, cat: true});
+  const adapter = CATPhrase.openDocument(document, url);
+  const before = JSON.stringify(fixture.rows);
+  fixture.canvas.querySelector('.twe-main-input').focus();
+  const blocked = await adapter.discover();
+  if (!blocked.reason?.includes('active target edit') || blocked.checked || fixture.blurs.length) {
+    throw Error('Discovery must leave an active target edit alone.');
+  }
+  document.getElementById('context-note-tab').focus();
+  const result = await adapter.discover();
+  if (!result.complete || result.checked !== 13 || result.records[12]?.matches[0]?.target !== 'TM target 13') {
+    throw Error('Discovery must read and match rows past the viewport: ' + JSON.stringify(result));
+  }
+  const [first, second, empty] = result.records;
+  if (first.matches[0]?.score !== '101' || first.matches[1]?.type !== 'TB'
+    || first.note !== 'Use the approved Danish wording.' || second.matches[0]?.target !== 'TM target 2'
+    || !empty.checked || empty.matches.length) throw Error('Associate delayed matches and context notes with the correct segment.');
+  if (JSON.stringify(fixture.rows) !== before || fixture.pastes.length || fixture.blurs.length
+    || fixture.confirmations.length || fixture.statusClicks || fixture.scroller.scrollTop !== 0
+    || document.getElementById('in-ctx-preview-tab').getAttribute('aria-selected') !== 'true') {
+    throw Error('Discovery must preserve content, status, scroll and preview.');
+  }
+
+  mountPhraseFixture({count: 4, cat: true, staleAt: 2, jobTotal: 7});
+  document.getElementById('job-status-button').textContent = 'Completed';
+  const readOnly = CATPhrase.openDocument(document, url);
+  const partial = await readOnly.discover();
+  if (partial.complete || partial.total !== 7 || partial.read !== 4 || partial.checked !== 3
+    || partial.records[1]?.checked || partial.records[1]?.matches.length
+    || document.getElementById('job-status-button').textContent !== 'Completed') {
+    throw Error('A read-only, filtered job must report incomplete coverage and exclude stale matches: ' + JSON.stringify(partial));
+  }
+  const pending = readOnly.discover();
+  setTimeout(() => readOnly.stop(), 120);
+  const stopped = await pending;
+  if (stopped.complete || stopped.reason !== 'Discovery stopped.') throw Error('Stop must cancel in-flight match collection.');
+  return 'Phrase Discovery passed: read-only selection, delayed matches, stale results, scope and cancellation.';
+}
+
+function mountFixtureQA(scroller) {
+  const qaPanel = document.getElementById('qa-panel');
+  const qaRun = document.getElementById('qa-run-button');
+  const qaBody = qaPanel.querySelector('.qa-panel-body');
+  let runs = 0;
+  document.querySelector('#qa-tab button').onclick = () => {
+    qaPanel.hidden = false;
+    qaPanel.classList.add('active');
+  };
+  qaRun.onclick = () => {
+    runs++;
+    qaRun.disabled = true;
+    setTimeout(() => {
+      qaBody.innerHTML = `
+        <table id="qa-results-table">
+          <tr><td class="seq-no-col">#</td><td>Type</td></tr>
+          <tr><td class="seq-no">3</td><td class="type-column">Tags</td><td class="info-column">Formatting</td><td aria-label="Ignore"></td></tr>
+          <tr><td class="seq-no"></td><td class="type-column qa-ignored">Spelling</td><td class="info-column">example</td></tr>
+        </table><button>Show more</button>`;
+      qaBody.querySelector('.type-column').onclick = () => {
+        scroller.scrollTop = 30;
+        scroller.querySelector('[data-position="2"]').classList.add('twe_active');
+      };
+      qaBody.querySelector('button').onclick = event => {
+        event.currentTarget.remove();
+        qaBody.querySelector('tbody').insertAdjacentHTML('beforeend',
+          '<tr><td class="seq-no">4</td><td class="type-column">Punctuation</td></tr>');
+      };
+      qaRun.disabled = false;
+    }, 75);
+  };
+  return {qaRun,qaBody,get runs(){return runs;}};
+}
+
+async function testPhraseAdapter() {
+  const check = (condition, label) => { if (!condition) throw Error(label); };
+  const reject = async (action, label) => {
+    try { await action(); } catch { return; }
+    throw Error(label);
+  };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const jobURL = 'https://editor.memsource.com/twe/translation/job/Project1:Job99?unread=query';
+  const fixture=mountPhraseFixture();
+  const {scroller,rows,pastes,blurs,confirmations,populate}=fixture;
+  const adapter = CATPhrase.openDocument(document, jobURL);
+  const mounted = adapter.snapshot();
+  check(mounted.workflow === 'MTPE' && mounted.workflowLabel === 'MT Post-Editing'
+    && mounted.sourceLang === 'en' && mounted.targetLang === 'da-dk', 'Read native Phrase metadata');
+  const workflowLabel = document.querySelector('.wf-chip');
+  workflowLabel.textContent = 'Translation';
+  document.querySelector('#filter-text-target').placeholder = 'Filter target (de-de)';
+  check(adapter.snapshot().workflow === 'Translation' && adapter.snapshot().targetLang === 'de-de',
+    'Use the displayed workflow and language instead of the filename');
+  workflowLabel.textContent = 'Custom QA step';
+  check(adapter.snapshot().workflow === 'Unknown', 'Avoid guessing an unknown workflow from the file name');
+  workflowLabel.textContent = 'MT Post-Editing';
+  document.querySelector('#filter-text-target').placeholder = 'Filter target (da-dk)';
+  check(mounted.coverage === 'mounted' && mounted.segments.length < 95, 'Distinguish mounted rows');
+  const first = mounted.segments[0];
+  const special = mounted.segments[2];
+  check(first.target === ' Præcis luft\u00a0her. ', 'Preserve spaces and NBSP');
+  check(special.source === 'Save up to 50% today.' && special.tagged, 'Exclude tag badges from copy');
+  check(special.sourceTags.length === 2 && special.sourceTags[0].color === '#FF0000'
+    && special.sourceTags[1].offset === 11, 'Record the inline formatting range');
+  for (const index of [1, 2, 3, 4, 5]) {
+    await reject(() => adapter.applyTarget(mounted.segments[index], 'Nyt'), 'Reject protected row ' + index);
+  }
+  document.getElementById('job-status-button').textContent = 'Completed';
+  await reject(() => adapter.applyTarget(first, 'Nyt'), 'Reject a noneditable job state');
+  document.getElementById('job-status-button').textContent = 'Accepted';
+  const draft = ' Ny tekst\u00a0her. ';
+  rows[0].target = 'changed concurrently';
+  populate();
+  await reject(() => adapter.applyTarget(first, draft), 'Reject stale target');
+  check(!pastes.length, 'Protected and stale rows must stop before dispatch');
+  rows[0].target = first.target;
+  populate();
+  const firstWrite = await adapter.applyTarget(first, draft);
+  check(firstWrite.target === draft && rows[0].target === draft && blurs.includes(1),
+    'Replace and verify exact target automatically: ' + JSON.stringify({
+      exact:firstWrite.target === draft, stored:rows[0].target === draft, blurred:blurs.includes(1),
+    }));
+  check((await adapter.applyTarget(first, draft)).target === draft
+    && pastes.filter(n=>n===1).length===1, 'Avoid reapplying a verified replacement');
+  const row = id => adapter.snapshot().segments.find(segment => segment.id === String(id));
+  const blank = row(7);
+  check((await adapter.applyTarget(blank, 'Første måltekst')).target === 'Første måltekst', 'Fill a blank target');
+  await reject(() => adapter.applyTarget(row(8), draft), 'Reject an incomplete selection');
+  check(!pastes.includes(8), 'Incomplete selection skips paste entirely');
+  await reject(() => adapter.applyTarget(row(9), draft), 'Report an edit ignored by Phrase');
+  check(rows[8].target === 'Eksempel 9', 'An ignored edit preserves the original text');
+  await reject(() => adapter.applyTarget(row(10), draft), 'Report a read-back mismatch');
+  check(rows[9].target !== draft, 'Do not count a normalized target as verified');
+  const pendingEdit = adapter.applyTarget(row(11), 'This must not be applied.');
+  adapter.stop();
+  await reject(() => pendingEdit, 'Cancel an edit before dispatching input');
+  check(!pastes.includes(11), 'Cancelled edit skips paste entirely');
+  scroller.scrollTop = 90;
+  await wait(90);
+  const all = await adapter.scan();
+  check(all.coverage === 'view' && all.segments.length === 95 && all.segments[94].id === '95',
+    'Inventory virtualized rows: ' + JSON.stringify({
+      coverage: all.coverage, captured: all.segments.length, last: all.segments[all.segments.length - 1]?.id, reason: all.reason,
+    }));
+  check(scroller.scrollTop === 90, 'Restore editor scroll after scan');
+  check((await adapter.reveal('95', 94)).id === '95', 'Reveal row from captured viewport offset');
+  document.getElementById('twe_translation_table').setAttribute('aria-rowcount', '100');
+  const partial = await adapter.scan();
+  check(partial.coverage === 'partial' && partial.segments.length === 95, 'Mark count mismatch as partial');
+  const cancelledPromise = adapter.scan();
+  adapter.stop();
+  check((await cancelledPromise).reason === 'Scan stopped.', 'Cancel the scan');
+
+  document.getElementById('twe_translation_table').setAttribute('aria-rowcount','95');
+  scroller.scrollTop = 0;
+  rows[10].target = '';
+  fixture.select([0,3]);
+  const toConfirm = row(1);
+  await reject(() => adapter.confirmSegment({...toConfirm,target:'Out of date'}), 'Reject an outdated target before clicking Confirm');
+  for (const id of [2,4,5,6,11]) {
+    await reject(() => adapter.confirmSegment(row(id)), 'Reject an unavailable confirmation for #' + id);
+  }
+  document.getElementById('job-status-button').textContent = 'Completed';
+  await reject(() => adapter.confirmSegment(toConfirm), 'Reject confirmation in a completed job');
+  document.getElementById('job-status-button').textContent = 'Accepted';
+  const stoppedConfirmation = adapter.confirmSegment(toConfirm);
+  adapter.stop();
+  await reject(() => stoppedConfirmation, 'Cancel confirmation before dispatch');
+  check(!confirmations.length, 'Unavailable or cancelled rows must not click Confirm');
+  const confirmed = await adapter.confirmSegment(toConfirm);
+  check(confirmed.confirmed && confirmed.target===draft && JSON.stringify(confirmations)==='[{"id":1,"selected":[1]}]',
+    'Select one intended row, confirm it, and verify exact text');
+  check((await adapter.confirmSegment(toConfirm)).confirmed && confirmations.length===1,
+    'A retry must leave a previously confirmed row confirmed');
+  const confirmedTagged = await adapter.confirmSegment(row(3));
+  check(confirmedTagged.confirmed && confirmedTagged.sourceTags.length===2, 'Confirm a reviewed segment while preserving its tags');
+  rows[7].rejectSelection = true;
+  fixture.select([6,7]);
+  await reject(() => adapter.confirmSegment(row(8)), 'Reject a native multi-selection that did not collapse');
+  check(confirmations.length===2, 'Never click Confirm while multiple editor rows are selected');
+  rows[8].hideAfterConfirmation = true;
+  await reject(() => adapter.confirmSegment(row(9)), 'Report confirmation if the row disappears from a filter');
+  check(confirmations[confirmations.length-1]?.id===9 && rows[8].confirmed, 'A hidden row receives one confirmation click');
+  document.getElementById('twe_translation_table').setAttribute('aria-rowcount','95');
+  populate();
+  const qaFixture=mountFixtureQA(scroller);
+  check(!adapter.qa().panelOpen, 'Start with QA closed');
+  const qa = await adapter.runQA();
+  check(qa.issues.length === 2 && qa.issues[0].id === '3' && qa.issues[1].id === '3'
+    && !qa.issues[0].ignored && qa.issues[1].ignored && qa.more && qaFixture.runs===1,
+    'Open QA, run it, and wait for fresh warnings');
+  await reject(() => adapter.goToQAIssue({...qa.issues[0], message:'Stale warning'}), 'Reject an outdated warning');
+  await adapter.goToQAIssue(qa.issues[0]);
+  check(scroller.querySelector('.twe_active .twe_position')?.textContent === '3', 'Open the warning’s segment');
+  const allQA = await adapter.loadMoreQA();
+  check(allQA.issues.length === 3 && !allQA.more, 'Load additional warnings via Phrase');
+  qaFixture.qaRun.onclick = () => { qaFixture.qaBody.textContent = 'No warnings found'; };
+  const emptyQA = await adapter.runQA();
+  check(emptyQA.ready && emptyQA.issues.length === 0, 'Recognize a finished QA run with no warnings');
+  check(!fixture.statusClicks && document.getElementById('job-status-button').textContent === 'Accepted', 'Keep the job status untouched');
+  return 'Phrase DOM test passed: exact edits, guarded segment confirmation, tags, virtual scan, and native QA.';
+}
