@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from phrase_extension_test import verify_phrase_extension
 root=Path(__file__).resolve().parents[1]; ext=root/'extension'
 environment = os.environ.copy()
@@ -46,7 +46,7 @@ try:
         panel.locator('[data-tab="setup"]').click()
         panel.locator('#token').fill(token)
         panel.locator('#connect').click()
-        panel.wait_for_function("document.getElementById('backendState').textContent.startsWith('Connected · ')",timeout=7000)
+        expect(panel.locator('#backendState')).to_contain_text('Connected · ', timeout=7000)
         result=panel.evaluate('''async ({token,segments})=>{const r=await fetch('http://127.0.0.1:8765/chat',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({message:'process remaining',mode:'mock',demo:true,segments})});return {status:r.status,data:await r.json()}}''',{'token':token,'segments':snap['segments']})
         assert result['status']==200,result;assert len(result['data']['proposals'])==4
         # Open the panel as a tab for UI testing; use the browser adapter directly for deterministic tests.
