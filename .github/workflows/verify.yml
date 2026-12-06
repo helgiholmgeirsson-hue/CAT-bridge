@@ -26,10 +26,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Install service test dependencies
+        run: python -m pip install -r backend/requirements-hosted.txt
       - name: Run core and backend tests
         run: |
           node tests/core.test.js
-          python tests/test_server.py
+          python -m unittest discover -s tests -p 'test_*.py'
       - name: Install Chromium test dependencies
         run: |
           python -m pip install -r tests/requirements.txt
@@ -39,12 +41,14 @@ jobs:
           python tests/browser_test.py
           python tests/adapter_test.py
       - name: Package the verified build
-        run: |
-          version=$(python -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')
-          mkdir -p dist
-          git archive --format=zip --prefix=catbridge/ --output="dist/CAT_Bridge_v${version}.zip" HEAD README.md START-WINDOWS.bat backend extension tests
+        run: python scripts/package.py
       - uses: actions/upload-artifact@v7
         with:
           path: dist/CAT_Bridge_v*.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CAT_Bridge_Chrome_v*.zip
           archive: false
           if-no-files-found: error

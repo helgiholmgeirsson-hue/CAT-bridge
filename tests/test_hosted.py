@@ -1,0 +1,74 @@
+import io
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+import hosted
+import server
+
+
+class HostedService(unittest.TestCase):
+    def setUp(self):
+        self.origin = 'chrome-extension://' + 'a' * 32
+        self.token = 'synthetic-test-token-' + 's' * 50
+        self.verify = Mock(return_value='fixture-user')
+        self.api = hosted.ManagedAPI([self.origin], self.verify)
+
+    def post(self, path='/pair', *, origin=None, token=None, body=None):
+        raw = json.dumps({} if body is None else body).encode('utf-8')
+        respond = Mock()
+        request = {'HTTP_ORIGIN': origin or self.origin, 'HTTP_AUTHORIZATION': 'Bearer ' + (token if token is not None else self.token),
+                   'REQUEST_METHOD': 'POST', 'PATH_INFO': path, 'CONTENT_LENGTH': str(len(raw)), 'wsgi.input': io.BytesIO(raw)}
+        payload = json.loads(b''.join(self.api(request, respond)))
+        return respond.call_args.args[0], dict(respond.call_args.args[1]), payload
+
+    def test_authorization_precedes_source_fetch_and_provider(self):
+        with patch.object(server, 'discover_links') as discover, patch.object(server, 'ai') as provider:
+            self.assertEqual(self.post('/discover-links', origin='https://elsewhere.test')[0], '403 Forbidden')
+            self.assertEqual(self.post('/chat', token='short')[0], '401 Unauthorized')
+            self.verify.return_value = None
+            self.assertEqual(self.post('/discover-links')[0], '401 Unauthorized')
+            discover.assert_not_called()
+            provider.assert_not_called()
+
+    def test_managed_connection_has_no_route_for_user_keys(self):
+        status, headers, data = self.post()
+        self.assertEqual(status, '200 OK')
+        self.assertEqual(headers['Access-Control-Allow-Origin'], self.origin)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertTrue(data['apiConfigured'])
+        self.assertEqual(self.post('/configure-ai')[0], '403 Forbidden')
+
+    def test_consecutive_request_limit(self):
+        for _ in range(16):
+            self.assertEqual(self.post()[0], '200 OK')
+        self.assertEqual(self.post()[0], '429 Too Many Requests')
+
+
+class SignedClaims(unittest.TestCase):
+    def test_verifies_signature_and_expected_issuer_audience_and_client(self):
+        issuer, audience, client = 'https://identity.example/', 'https://api.example/', 'client-12345'
+        private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        verifier = hosted.AccountVerifier(issuer, audience, client)
+        now = int(time.time())
+        base = {'iss': issuer, 'aud': audience, 'azp': client, 'sub': 'user|111', 'iat': now, 'exp': now + 120}
+        with patch.object(verifier.keys, 'get_signing_key_from_jwt', return_value=SimpleNamespace(key=private.public_key())):
+            def create(**claims):
+                return jwt.encode({**base, **claims}, private, algorithm='RS256', headers={'kid': 'fixture'})
+            self.assertEqual(verifier(create()), 'user|111')
+            for change in ({'iss': 'https://elsewhere.test/'}, {'aud': 'wrong'}, {'azp': 'other-app'}, {'exp': now - 100}):
+                self.assertIsNone(verifier(create(**change)))
+            invalid = jwt.encode(base, 'not-the-signing-key' * 3, algorithm='HS256', headers={'kid': 'fixture'})
+            self.assertIsNone(verifier(invalid))
+
+
+if __name__ == '__main__':
+    unittest.main()

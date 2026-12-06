@@ -8,3 +8,12 @@
 .discovery-facts div { background: var(--paper); border-radius: 6px; padding: 8px; }
 #discoveryDetails summary { cursor: pointer; color: var(--blue); font-weight: 600; }
 #discoveryMatches .segcard { background: var(--paper); }
+#discoveryMode { width: auto; }
+.discovery-help { margin: 10px 0; overflow-wrap: anywhere; }
+.discovery-help summary { cursor: pointer; color: var(--blue); font-weight: 600; }
+.reference-link-form { display: flex; align-items: stretch; gap: 6px; }
+.reference-link-form button { flex-shrink: 0; }
+.source-card { background: var(--paper); border-radius: 6px; display: flex; align-items: flex-start; gap: 8px; padding: 8px; margin-top: 8px; }
+.source-line { flex: 1; min-width: 0; }
+.source-line>* { display: block; }
+#outsideReferences h2, #assignmentContact h2 { margin: 0 0 5px; }

@@ -49,6 +49,7 @@
     };
     return {
       name, workflow, workflowLabel,
+      project: doc.querySelector('#navbar-header-container a[href*="/web/project2/show/"]')?.textContent.trim().slice(0, 180) || '',
       sourceLang: locale('filter-text-source', parts?.[1]),
       targetLang: locale('filter-text-target', parts?.[2]),
     };
@@ -258,7 +259,7 @@
     function snapshot(rows, view, coverage = 'mounted', reason = '') {
       const meta = view.meta;
       return {
-        demo: false, nativePhrase: true, jobId: identity.jobId, job: meta.name,
+        demo: false, nativePhrase: true, jobId: identity.jobId, job: meta.name, project: meta.project,
         workflow: meta.workflow, workflowLabel: meta.workflowLabel,
         sourceLang: meta.sourceLang, targetLang: meta.targetLang,
         jobStatus: view.jobStatus, mounted: mounted(view).length,

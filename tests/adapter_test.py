@@ -47,9 +47,17 @@ try:
         preview.set_content((root/'extension/panel.html').read_text())
         preview.evaluate((root/'tests/proposal_preview_test.js').read_text())
         preview.evaluate("globalThis.previewFixture=mockProposalWorkflow()")
-        for script in ('core.js','phrase.js','phrase-connection.js','panel.js'):
+        for script in ('config.js','core.js','phrase.js','phrase-connection.js','references.js','workspace.js',
+                       'account.js','source-panel.js','panel.js'):
             preview.evaluate((root/'extension'/script).read_text())
         print(preview.evaluate("testProposalPreview(previewFixture)"))
+        sources=browser.new_page()
+        sources.goto('http://127.0.0.1:8765/demo')
+        sources.evaluate((root/'tests/workspace_test.js').read_text())
+        sources.evaluate('mockWorkspace()')
+        for script in ('references.js','workspace.js','account.js'):
+            sources.evaluate((root/'extension'/script).read_text())
+        print(sources.evaluate('testWorkspaceSources()'))
         browser.close();print('Adapter integration passed: synthetic Chromium DOM, authenticated HTTP backend, filters, QA, navigation, ignore, edits, confirmation, lock/tag rejection. Extension runtime messaging and URL identity mocked.')
 finally:
     proc.terminate();proc.wait(timeout=5)

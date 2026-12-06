@@ -1,0 +1,146 @@
+"""Authenticated managed CAT Bridge API. Run behind an HTTPS ingress."""
+
+import json
+import os
+import re
+import threading
+import time
+from collections import deque
+from urllib.parse import urlsplit
+
+import server
+
+
+class Limits:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.clients = {}
+        self.global_times = deque()
+        self.inflight = threading.BoundedSemaphore(6)
+
+    def admit(self, subject):
+        now = time.monotonic()
+        start = now - 60
+        with self.lock:
+            while self.global_times and self.global_times[0] <= start:
+                self.global_times.popleft()
+            if len(self.global_times) >= 100:
+                return False
+            for key in list(self.clients):
+                records = self.clients[key]
+                while records and records[0] <= start:
+                    records.popleft()
+                if not records:
+                    del self.clients[key]
+            records = self.clients.setdefault(subject, deque())
+            if len(records) >= 16:
+                return False
+            records.append(now)
+            self.global_times.append(now)
+            return True
+
+
+class AccountVerifier:
+    def __init__(self, issuer, audience, client):
+        import jwt
+        url = urlsplit(issuer)
+        if url.scheme != 'https' or not url.hostname or url.username or url.password or url.port or url.query or url.fragment or url.path != '/':
+            raise ValueError('CATBRIDGE_OIDC_ISSUER must be an HTTPS origin with a trailing slash.')
+        self.jwt = jwt
+        self.issuer = issuer
+        self.audience = audience
+        self.client = client
+        self.keys = jwt.PyJWKClient(issuer + '.well-known/jwks.json', timeout=5, lifespan=300)
+
+    def __call__(self, token):
+        try:
+            header = self.jwt.get_unverified_header(token)
+            if header.get('alg') != 'RS256' or not isinstance(header.get('kid'), str) or len(header['kid']) > 128:
+                return None
+            key = self.keys.get_signing_key_from_jwt(token).key
+            claims = self.jwt.decode(token, key, algorithms=['RS256'], issuer=self.issuer, audience=self.audience,
+                                     options={'require': ['exp', 'iat', 'sub', 'iss', 'aud']}, leeway=15)
+            if (claims.get('azp') or claims.get('client_id')) != self.client or not 1 <= len(claims['sub']) <= 255:
+                return None
+            return claims['sub']
+        except (TypeError, self.jwt.PyJWTError):
+            return None
+
+
+class ManagedAPI:
+    sizes = {'/pair': 4096, '/test-ai': 4096, '/chat': 1000000,
+             '/discover-links': 18000, '/read-pdf': 8500000}
+
+    def __init__(self, origins, verify):
+        self.origins = frozenset(origins)
+        if not self.origins or not all(server.approved_origin(origin) for origin in self.origins):
+            raise ValueError('Set the exact released extension origin in CATBRIDGE_EXTENSION_ORIGINS.')
+        self.verify = verify
+        self.limits = Limits()
+
+    def __call__(self, request, respond):
+        origin = request.get('HTTP_ORIGIN')
+        method, path = request.get('REQUEST_METHOD'), request.get('PATH_INFO')
+
+        def reply(status, payload=None):
+            data = b'' if payload is None else json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            headers = [('Cache-Control', 'no-store'), ('Content-Type', 'application/json; charset=utf-8'),
+                       ('Content-Length', str(len(data))), ('X-Content-Type-Options', 'nosniff'), ('Vary', 'Origin')]
+            if origin in self.origins:
+                headers.extend([('Access-Control-Allow-Origin', origin), ('Access-Control-Allow-Methods', 'POST, OPTIONS'),
+                                ('Access-Control-Allow-Headers', 'Authorization, Content-Type')])
+            respond(status, headers)
+            return [data] if data else []
+
+        if path == '/health' and method == 'GET':
+            return reply('200 OK', {'ok': True})
+        if origin not in self.origins or path not in self.sizes:
+            return reply('403 Forbidden', {'error': 'The managed service is limited to registered CAT Bridge builds.'})
+        if method == 'OPTIONS':
+            return reply('204 No Content')
+        if method != 'POST':
+            return reply('405 Method Not Allowed', {'error': 'Use the CAT Bridge extension to make this request.'})
+        authorization = request.get('HTTP_AUTHORIZATION', '')
+        if not re.fullmatch(r'Bearer [\w.-]{40,16000}', authorization, re.ASCII):
+            return reply('401 Unauthorized', {'code': 'account_required', 'error': 'Sign in to CAT Bridge.'})
+        if not self.limits.inflight.acquire(blocking=False):
+            return reply('429 Too Many Requests', {'error': 'CAT Bridge is busy. Try again in a moment.'})
+        try:
+            subject = self.verify(authorization[7:])
+            if not subject:
+                return reply('401 Unauthorized', {'code': 'account_required', 'error': 'Your session ended. Sign in again.'})
+            if not self.limits.admit(subject):
+                return reply('429 Too Many Requests', {'error': 'You reached the request limit. Try again shortly.'})
+            size = int(request.get('CONTENT_LENGTH') or 0)
+            if not 0 < size <= self.sizes[path]:
+                raise ValueError('This request exceeds the size limit.')
+            data = json.loads(request['wsgi.input'].read(size))
+            if path == '/discover-links':
+                return reply('200 OK', server.discover_links(data))
+            if path == '/read-pdf':
+                return reply('200 OK', server.read_pdf_request(data))
+            if path in {'/pair', '/test-ai'}:
+                if data != {}:
+                    raise ValueError('This check requires an empty request.')
+                result = {'ok': True, 'apiConfigured': True, 'model': server.MODEL} if path == '/pair' else server.check_ai()
+                return reply('200 OK', result)
+            data = server.valid_request(data)
+            if data.get('mode') != 'api':
+                raise ValueError('Choose an AI task in CAT Bridge.')
+            return reply('200 OK', server.ai(data))
+        except server.ProviderError:
+            return reply('502 Bad Gateway', {'error': 'The managed AI provider is unavailable. Try again shortly.'})
+        except (ValueError, TypeError, UnicodeError) as error:
+            return reply('400 Bad Request', {'error': str(error)[:250]})
+        except Exception:
+            return reply('500 Internal Server Error', {'error': 'The service could not complete the request.'})
+        finally:
+            self.limits.inflight.release()
+
+
+def create_app():
+    issuer, audience, client, origins = [os.getenv('CATBRIDGE_' + name, '').strip() for name in (
+        'OIDC_ISSUER', 'OIDC_AUDIENCE', 'OIDC_CLIENT_ID', 'EXTENSION_ORIGINS')]
+    if not all((issuer, audience, client, origins, server.KEY)):
+        raise ValueError('Configure the managed identity, released extension origin and provider key before starting the service.')
+    return ManagedAPI([origin.strip() for origin in origins.split(',')], AccountVerifier(issuer, audience, client))

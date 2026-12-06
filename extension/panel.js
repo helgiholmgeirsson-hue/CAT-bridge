@@ -1,8 +1,10 @@
 const $=id=>document.getElementById(id),C=globalThis.CATCore;
 const phraseConnection=globalThis.CATPhraseConnection;
 const backend='http://127.0.0.1:8765';
+const account=globalThis.CATAccount;
+const managed=Boolean(account.config);
 const aiTermsKey='catbridge.openaiTermsVersion';
-const aiTermsVersion='1';
+const aiTermsVersion='2';
 let tab=null, snap=null, selected=new Set(), proposals=[], report=null, history=[], revision=0, busy=false, abort=null;
 let draft=null, pageIndex=0;
 let question=null, backendConnection=null;
@@ -46,9 +48,11 @@ function invalidate() {
   history=[];
   appliedTargets.clear();
   viewAllProposals=false;
+  $('editReviewMode').value='each';
   clearProposals();
   report=null;
   discovery=null;
+  sourcePanel.reset();
   $('discoverySegment').value='';
   $('downloadReport').disabled=true;
   $('diagnostics').hidden=true;
@@ -161,7 +165,11 @@ function renderTasks() {
   $('composer').hidden=Boolean(question);
   $('proposals').hidden=Boolean(question);
   $('previewTask').hidden=!task;
-  text($('previewTask'),task?.label);
+  const hasReview=Boolean(task&&snap?.nativePhrase);
+  $('editReviewMode').hidden=$('editReviewLabel').hidden=!hasReview;
+  const automatic=hasReview&&$('editReviewMode').value==='automatic';
+  $('editReviewHint').hidden=!automatic;
+  text($('previewTask'),automatic?'Start automatic editing':task?.label);
   text($('qaTask'),snap?.demo?'Run demo QA':'Run Phrase QA');
 }
 
@@ -204,6 +212,7 @@ function render() {
   renderSegments();
   showProposals();
   renderDiscovery();
+  sourcePanel.render();
 }
 
 function renderConfirmSelection() {
@@ -365,6 +374,7 @@ function renderDiscoverySegment() {
 
 async function runDiscovery() {
   const attached = tab;
+  const rev = revision;
   if (!snap?.nativePhrase) throw Error('Attach a Phrase editor tab first.');
   discoveryRunning = true;
   $('runDiscovery').disabled = true;
@@ -398,16 +408,21 @@ async function runDiscovery() {
     clearInterval(timer);
     render();
   }
+  if (tab === attached && rev === revision) await sourcePanel.full();
 }
 function eligible(s){return s.locked===false&&s.confirmed===false&&!s.tagged;}
 function chosen(){return snap?.segments.filter(s=>selected.has(s.id))||[];}
 
 async function request(path, data, signal) {
-  const token=$('token').value.trim();
-  if (!token) throw Error('Paste the current backend pairing token into Setup.');
+  const token=managed ? (await account.session())?.token : $('token').value.trim();
+  if (!token) {
+    const error=Error(managed ? 'Sign in to CAT Bridge in Setup.' : 'Connect the local CAT Bridge service in Setup to read web links and PDFs or use AI.');
+    if (managed) error.code='account_required';
+    throw error;
+  }
   let response;
   try {
-    response=await fetch(backend+path,{
+    response=await fetch((managed ? account.config.api : backend)+path,{
       method:'POST',
       headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
       body:JSON.stringify(data),
@@ -417,9 +432,9 @@ async function request(path, data, signal) {
     });
   } catch (error) {
     if (error.name==='AbortError') throw error;
-    throw Error('Could not reach the local backend. Start CAT Bridge and keep its terminal open.');
+    throw Error(managed ? 'Could not reach CAT Bridge. Try again shortly.' : 'Could not reach the local backend. Start CAT Bridge and keep its terminal open.');
   }
-  if (path!=='/chat' && response.status===404) {
+  if (!managed && path!=='/chat' && response.status===404) {
     throw Error('Restart the backend from the updated CAT Bridge folder and paste its new token.');
   }
   const result=await response.json().catch(()=>{
@@ -434,6 +449,25 @@ async function request(path, data, signal) {
     throw error;
   }
   return result;
+}
+
+async function renderAccount() {
+  $('managedAccount').hidden=!managed;
+  $('localAISetup').hidden=managed;
+  $('openDemo').hidden=managed;
+  if (!managed) return;
+  const signed=Boolean(await account.session());
+  $('signInAccount').hidden=signed;
+  $('signOutAccount').hidden=!signed;
+  text($('accountState'),signed?'Signed in':'Sign in with Google or email to use AI and read web references.');
+}
+
+async function signIn() {
+  await account.signIn();
+  try { backendConnection=await request('/pair',{},AbortSignal.timeout(8000)); }
+  catch (error) { await account.signOut(); throw error; }
+  await renderAccount();
+  event('CAT Bridge account connected.');
 }
 
 function forgetBackend() {
@@ -647,7 +681,8 @@ function renderProposalReason(edit) {
     qa:'Phrase QA',workflow:'Workflow guide',cat:'CAT pane'};
   for (const citation of edit.evidence??[]) {
     const resource=citation?.kind==='cat' && matchLabels[citation.resource];
-    const label=resource ? 'Phrase '+resource.toLowerCase() : labels[citation?.kind];
+    const label=resource ? 'Phrase '+resource.toLowerCase()
+      : citation?.kind==='reference' && typeof citation.title==='string' ? citation.title : labels[citation?.kind];
     if (!label || typeof citation.excerpt!=='string') continue;
     const location=resource ? ' · segment #'+edit.id : citation.kind==='reference'&&citation.line?' · line '+citation.line:'';
     why.append(node('p',label+location,'sub'),node('blockquote',citation.excerpt));
@@ -695,6 +730,7 @@ async function applyProposals(batch) {
   if (tab!==attached) return;
   const result='Verified '+verified+' of '+batch.length+' requested edits in the editor.';
   event(result+(issue?' '+issue:revision!==rev?' Batch stopped.':''));
+  return {verified, issue, stopped:revision!==rev};
 }
 async function confirmDemo() {
   if (!snap?.demo) throw Error('Select segments in the Phrase job to confirm them.');
@@ -853,6 +889,7 @@ function makeRequest(message,rows,mode,warnings=[]) {
   const qaWarnings=warnings.filter(issue=>ids.has(issue.id)).slice(0,50).map(({id,message})=>({id,message}));
   const found = currentDiscovery();
   const catEvidence = mode === 'api' && found ? discoveryEvidence(rows, found.records) : [];
+  const referenceEvidence = mode === 'api' ? sourcePanel.evidence(rows) : [];
   return {
     revision, rows, jobStatus:snap.jobStatus,
     data:{
@@ -862,11 +899,12 @@ function makeRequest(message,rows,mode,warnings=[]) {
         editor:snap.nativePhrase?'Phrase':snap.demo?'Demo':'Mapped reader',
         status:snap.jobStatus??null, coverage:snap.coverage??'mounted',
         rowsRead:snap.segments.length, rowsInView:snap.expected??null, totalRows:snap.jobTotal??null,
-        ...(found && {discovery:{mode:'Basic', checked:found.checked, complete:found.complete}}),
+        ...(found && {discovery:{mode:sourcePanel.mode(), checked:found.checked, complete:found.complete}}),
       },
       qaWarnings,
       catEvidence,
-      references:mode==='api'?$('references').value:'', history:history.slice(-6),
+      referenceEvidence,
+      references:mode==='api' && sourcePanel.mode()!=='basic' ? $('references').value:'', history:history.slice(-6),
       cat:mode==='api' && $('includeCat').checked?snap.cat:'',
     },
   };
@@ -940,6 +978,11 @@ function renderAiTerms() {
 function authorizeAI(plan) {
   if (plan.revision!==revision) return;
   if (!backendConnection) {
+    if (managed) {
+      setQuestion({title:'Sign in to CAT Bridge',detail:'Use your Google account or email to access the managed AI service.',
+        actions:[{label:'Sign in',primary:true,run:async()=>{await signIn();return authorizeAI(plan);}}]});
+      return;
+    }
     askForPairing(plan);
     return;
   }
@@ -950,7 +993,7 @@ function authorizeAI(plan) {
   if (acceptedAiTerms()) return executeRequest(plan);
   setQuestion({
     title:'Accept AI processing terms',
-    detail:'When you request AI assistance, CAT Bridge sends the relevant segments, instructions, references, QA findings and recent chat to OpenAI. Use AI only on projects that allow this processing. Your choice applies to future AI requests in this browser. You can revoke it in Setup.',
+    detail:'When you request AI assistance, CAT Bridge sends relevant segments, instructions, reference excerpts, QA findings and recent chat to OpenAI. In Enhanced and Full, references can include excerpts from selected files, websites and connected Google sources. Use AI on projects that allow this processing. This choice applies to future AI requests in this browser. You can revoke it in Setup.',
     actions:[{label:'Accept and continue',primary:true,run:()=>{
       localStorage.setItem(aiTermsKey, aiTermsVersion);
       renderAiTerms();
@@ -959,8 +1002,12 @@ function authorizeAI(plan) {
   });
 }
 
-async function beginRequest(message,rows,mode,warnings) {
+async function beginRequest(message,rows,mode,warnings,automatic) {
   const plan=makeRequest(message,rows,mode,warnings);
+  if (automatic) {
+    plan.automatic=automatic;
+    plan.data.automatic=true;
+  }
   if (mode==='mock') return executeRequest(plan);
   if (!backendConnection && $('token').value.trim()) {
     try { await connectBackend(); }
@@ -978,6 +1025,12 @@ function choosePreviewScope(message,rows,mode,warnings) {
   const toProcess=picked.length?picked:rows;
   if (!warnings && selected.size && !picked.length) throw Error('The selection has no editable segments. Change the selection in Segments.');
   if (!toProcess.length) throw Error('No editable segments in the current results. Scan the editor view or review the Segments tab.');
+  if (!warnings && snap.nativePhrase && $('editReviewMode').value==='automatic') {
+    return beginRequest(message,toProcess.slice(0,30),mode,warnings,{
+      message, pending:toProcess.slice(30), total:toProcess.length, verified:0,
+      scope:snap.viewSignature, started:false,
+    });
+  }
   if (mode==='mock' || (!picked.length && rows.length<=30) || (picked.length===rows.length && rows.length<=30)) {
     return request(toProcess);
   }
@@ -1013,12 +1066,19 @@ async function send(preview=false) {
     const task=previewTask();
     if (!task) throw Error('The current job has no supported editable workflow.');
     const rows=snap.segments.filter(snap.demo?eligible:draftable);
+    viewAllProposals=$('editReviewMode').value==='batch';
     return choosePreviewScope(task.instruction,rows,mode);
   }
   $('message').value='';
 
   const lower=message.toLowerCase();
   const command=lower.replace(/^(?:(?:can|could|would) you |please )/, '').replace(/[.!?]+$/, '').replace(/ please$/, '');
+  const requestedMode=command.match(/^(?:use|run|start|switch to) (basic|enhanced|full)(?: discovery)?(?: for this job)?$/)?.[1];
+  if (requestedMode) {
+    if (!snap?.nativePhrase) throw Error('Attach a Phrase editor tab first.');
+    toggle('discovery');
+    return sourcePanel.setMode(requestedMode);
+  }
   if (/^(?:(?:run|start) )?(?:(?:basic )?discovery|discover)$/.test(command)) return runDiscovery();
   if (/^(run|start) (?:(?:native|phrase) )?(qa|quality assurance)$/.test(command)) {
     const q=await loadQA(true);
@@ -1078,13 +1138,14 @@ async function executeRequest(plan) {
     if (!acceptedAiTerms()) return authorizeAI(plan);
     await validateChatContext();
     if (plan.revision!==revision) return;
-    if (data.workflow!==snap.workflow || plan.jobStatus!==snap.jobStatus) {
+    if (data.workflow!==snap.workflow || plan.jobStatus!==snap.jobStatus
+      || (plan.automatic && plan.automatic.scope!==snap.viewSignature)) {
       setQuestion(null);
       throw Error('The job workflow or status changed. Choose the task again.');
     }
   }
   setQuestion(null);
-  bubble('user',data.message);
+  if (!plan.automatic?.started || data.message!==plan.automatic.message) bubble('user',data.message);
   abort=new AbortController();
   event('Processing '+rows.length+' segment(s)…');
   let response;
@@ -1092,6 +1153,12 @@ async function executeRequest(plan) {
     response=await request('/chat',{...data,authorized:api},abort.signal);
   } catch (error) {
     if (plan.revision!==revision) return;
+    if (api && managed && error.code==='account_required') {
+      backendConnection=null;
+      await account.signOut();
+      await renderAccount();
+      return authorizeAI(plan);
+    }
     if (api && error.code==='pairing_token_mismatch') {
       forgetBackend();
       askForPairing(plan,error.message);
@@ -1133,7 +1200,8 @@ async function executeRequest(plan) {
       C.checkUpdate(before,before,proposal.target);
       if (typeof proposal.reason!=='string' || !proposal.reason.trim()) continue;
       const candidate={id:proposal.id,before,target:proposal.target,originalTarget:proposal.target,
-        reason:proposal.reason,evidence:Array.isArray(proposal.evidence)?proposal.evidence:[]};
+        reason:proposal.reason,evidence:Array.isArray(proposal.evidence)?proposal.evidence:[],
+        supported:proposal.automatic===true};
       if (!canApplyProposal(candidate)) continue;
       proposals.push(candidate);
       seen.add(proposal.id);
@@ -1141,7 +1209,34 @@ async function executeRequest(plan) {
   }
   showProposals();
   if (proposals.length) $('proposals').scrollIntoView({block:'start'});
+  if (plan.automatic) return finishAutomaticBatch(plan);
   event('Response received · '+proposals.length+' proposed edit(s) ready to preview.');
+}
+
+async function finishAutomaticBatch(plan) {
+  const attached=tab;
+  const sequence=plan.automatic;
+  if (proposals.some(edit=>!edit.supported || !edit.evidence.length)) {
+    return event('Automatic editing paused. Review the suggestions before continuing.');
+  }
+  let verified=sequence.verified;
+  if (proposals.length) {
+    const result=await applyProposals([...proposals]);
+    if (!result || result.issue || result.stopped || plan.revision!==revision || tab!==attached) return;
+    verified+=result.verified;
+  }
+  if (sequence.pending.length) {
+    const next=makeRequest(sequence.message,sequence.pending.slice(0,30),'api');
+    next.data.automatic=true;
+    next.automatic={...sequence,verified,pending:sequence.pending.slice(30),started:true};
+    return executeRequest(next);
+  }
+  const result=await loadQA(true);
+  if (plan.revision!==revision || tab!==attached) return;
+  const checked=sequence.total===1?'segment':'segments';
+  const edits=verified===1?'edit':'edits';
+  const findings=result.listed??result.issues.length;
+  event(`Checked ${sequence.total} eligible ${checked}, verified ${verified} ${edits} and ran Phrase QA. ${findings} QA ${findings===1?'finding':'findings'}.`);
 }
 
 set('attach',attach);
@@ -1152,6 +1247,7 @@ $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
   revision++;
   abort?.abort();
+  sourcePanel.stop();
   setQuestion(null);
   event('Stop requested.');
   if(snap?.nativePhrase)try{await rpc('stopScan');}catch{}
@@ -1164,12 +1260,20 @@ set('previewDraft',previewDraft);
 set('openDemo',async()=>{await chrome.tabs.create({url:backend+'/demo'});event('Open the extension on the demo tab and attach.');});
 $('token').oninput=forgetBackend;
 $('mode').onchange=renderTasks;
+$('editReviewMode').onchange=renderTasks;
 $('questionInput').onkeydown=key=>{
   if (key.key==='Enter') $('questionChoices').querySelector('.primary')?.click();
 };
 set('connect',connectBackend);
 set('configureAI',()=>configureAI($('apiKey')));
 set('testAI',testAI);
+set('signInAccount',signIn);
+set('signOutAccount',async()=>{
+  await account.signOut();
+  backendConnection=null;
+  await renderAccount();
+  event('Signed out of CAT Bridge.');
+});
 set('revokeAiTerms',()=>{
   localStorage.removeItem(aiTermsKey);
   renderAiTerms();
@@ -1195,8 +1299,20 @@ set('applyMap',async()=>{const map=JSON.parse($('mapping').value);await rpc('map
 set('resetMap',async()=>{$('mapping').value=JSON.stringify(defaultMap,null,2);await rpc('map',{map:{}});closeDraft();await refresh();event('Mapping reset.');});
 chrome.tabs.onUpdated.addListener((id,change)=>{if(tab?.id===id&&(change.url||change.status==='loading')){invalidate();tab=null;snap=null;render();event('Tab navigated. Reattach to continue.');}});
 chrome.tabs.onRemoved.addListener(id=>{if(tab?.id===id){invalidate();tab=null;snap=null;render();event('Editor tab closed.');}});
+const sourcePanel=globalThis.CATSourcePanel.create({
+  current:()=>snap?.nativePhrase&&tab?{...snap,attachment:tab}:null,
+  request, guard, event,
+  onContextChange:()=>{
+    revision++;
+    history=[];
+    setQuestion(null);
+  },
+});
 render();
 renderAiTerms();
+renderAccount().then(async()=>{
+  if (managed && await account.session()) backendConnection=await request('/pair',{},AbortSignal.timeout(8000));
+}).catch(()=>{});
 chrome.tabs.query({active:true,currentWindow:true}).then(([active])=>{
   const url=active?.url;
   if (globalThis.CATPhrase.editorIdentity(url) || globalThis.CATPhrase.shellJobId(url)) guard(attach);

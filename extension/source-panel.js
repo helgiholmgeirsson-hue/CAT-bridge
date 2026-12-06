@@ -1,0 +1,332 @@
+/* Project references, sources and draft correspondence for the current attachment. */
+(function (root) {
+  const R = root.CATReferences;
+  const W = root.CATWorkspace;
+  const modeKey = 'catbridge.defaultDiscovery';
+  const labels = {file: 'Reference file', attachment: 'Email attachment', assignment: 'Assignment email',
+    drive: 'Google Drive', website: 'Company site'};
+  const modes = ['basic', 'enhanced', 'full'];
+
+  function create({current, request, guard, event, onContextChange}) {
+    const $ = id => document.getElementById(id);
+    const put = (id, value) => { $(id).textContent = value; };
+    const node = (name, value, css) => {
+      const element = document.createElement(name);
+      if (value) element.textContent = value;
+      if (css) element.className = css;
+      return element;
+    };
+    const defaultMode = () => {
+      const value = localStorage.getItem(modeKey);
+      return modes.includes(value) ? value : 'basic';
+    };
+
+    let mode = defaultMode();
+    let active = null;
+    let status = '';
+    let sources = new Map();
+    let seeds = new Set();
+    let contact = null;
+    let issues = [];
+    let sequence = 0;
+
+    function render() {
+      const attached = Boolean(current());
+      $('discoveryMode').value = mode;
+      $('discoveryMode').disabled = !attached || Boolean(active);
+      $('outsideReferences').hidden = !attached || mode === 'basic';
+      $('findReferences').hidden = mode !== 'full';
+      $('findReferences').disabled = Boolean(active);
+      $('referenceLink').disabled = Boolean(active);
+      $('addReferenceLink').disabled = Boolean(active);
+      $('chooseReferences').disabled = Boolean(active);
+      $('chooseFolder').disabled = Boolean(active);
+      const visible = [...sources.values()];
+      put('outsideStatus', status || (visible.length ? `${visible.length} ${visible.length === 1 ? 'reference' : 'references'} ready for this job.`
+        : mode === 'full' ? 'Find references in connected sources and linked websites.' : 'Choose reference files, a folder or a link.'));
+      const list = $('referenceSources');
+      list.replaceChildren();
+      for (const source of visible) {
+        const card = node('div', null, 'source-card');
+        const row = node('div', null, 'source-line');
+        row.append(node('strong', source.title), node('small', labels[source.kind] || 'Reference'));
+        const remove = node('button', 'Remove');
+        remove.type = 'button';
+        remove.disabled = Boolean(active);
+        remove.setAttribute('aria-label', 'Remove ' + source.title);
+        remove.onclick = () => guard(() => {
+          sources.delete(source.id);
+          if (source.kind === 'assignment') { contact = null; $('referenceDraft').hidden = true; }
+          if (source.origin) seeds.delete(source.origin);
+          onContextChange();
+          // Source changes invalidate any earlier notice about the result count.
+          status = '';
+          render();
+        });
+        card.append(row, remove);
+        if (source.url) {
+          const link = node('a', 'Open source');
+          link.href = source.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          row.append(link);
+        }
+        list.append(card);
+      }
+      $('referenceIssues').hidden = !issues.length;
+      $('referenceIssueList').replaceChildren(...issues.map(issue => node('li', issue)));
+      $('assignmentContact').hidden = !contact || mode !== 'full';
+      if (contact) {
+        put('contactAddress', contact.address);
+        put('contactDeadline', contact.deadline || '');
+      }
+      $('discoveryDefault').value = defaultMode();
+      const configured = W.configured();
+      const grants = configured ? W.grants() : [];
+      $('googleSourceSettings').hidden = !configured;
+      $('disconnectGoogle').hidden = !grants.length;
+      for (const [id, scope, label] of [['connectGmail', 'mail', 'Gmail'], ['connectDrive', 'drive', 'Drive']]) {
+        $(id).disabled = grants.includes(scope);
+        put(id, grants.includes(scope) ? label + ' connected' : 'Connect ' + label);
+      }
+    }
+
+    function reset() {
+      active?.abort();
+      active = null;
+      mode = defaultMode();
+      status = '';
+      sources.clear();
+      seeds.clear();
+      contact = null;
+      issues = [];
+      sequence = 0;
+      $('referenceDraft').hidden = true;
+      $('referenceDraftText').value = '';
+      $('referenceLink').value = '';
+    }
+
+    function stop() { active?.abort(); }
+
+    function add(source, origin) {
+      if (!source?.text || !source.title) return;
+      const url = R.httpsUrl(source.url);
+      if (url) url.search = '';
+      const key = url?.href || `${source.kind}\n${source.title}\n${source.text.slice(0, 180)}`;
+      const existing = [...sources.values()].find(item => item.key === key);
+      if (!existing && sources.size >= 30) {
+        if (!issues.includes('The job has reached the 30-reference display limit.')) issues.push('The job has reached the 30-reference display limit.');
+        return;
+      }
+      const id = existing?.id || `ref-${++sequence}`;
+      sources.set(id, {...source, id, key, origin, url: url?.href, title: source.title.slice(0, 180)});
+    }
+
+    async function operation(action) {
+      const job = current();
+      if (!job) throw Error('Attach the Phrase job first.');
+      if (active) throw Error('A reference search is already running.');
+      const controller = new AbortController();
+      active = controller;
+      let timedOut = false;
+      const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 90000);
+      const live = () => {
+        if (current()?.attachment !== job.attachment || controller.signal.aborted) throw new DOMException('Discovery was stopped', 'AbortError');
+      };
+      const update = message => { live(); status = message; render(); };
+      render();
+      try {
+        await action(job, controller.signal, live, update);
+        live();
+        onContextChange();
+        status = '';
+      } catch (error) {
+        if (active !== controller || current()?.attachment !== job.attachment) return;
+        status = timedOut ? 'Reference search timed out. Completed findings are available.'
+          : error.name === 'AbortError' ? 'Reference search stopped.' : error.message;
+      } finally {
+        clearTimeout(timeout);
+        if (active === controller) { active = null; render(); }
+      }
+    }
+
+    async function readFile(file, signal) {
+      if (!/\.pdf$/i.test(file.name)) return R.readFile(file);
+      if (!file.size || file.size > R.maxFileBytes) throw Error('Choose a PDF under 6 MB.');
+      const data = new Uint8Array(await file.arrayBuffer());
+      let raw = '';
+      for (let start = 0; start < data.length; start += 32768) raw += String.fromCharCode(...data.subarray(start, start + 32768));
+      const result = await request('/read-pdf', {content: btoa(raw)}, signal);
+      const text = R.cleanText(result.text);
+      return {title: file.name.slice(0, 180), kind: 'file', text, links: R.textLinks(text)};
+    }
+
+    function acceptFiles(input) {
+      const files = Array.from(input.files);
+      input.value = '';
+      if (!files.length) return;
+      return operation(async (_job, signal, live, update) => {
+        issues = [];
+        const supported = files.filter(file => R.formats.test(file.name) || /\.pdf$/i.test(file.name));
+        if (supported.length !== files.length) issues.push(`${files.length - supported.length} files use unsupported formats.`);
+        for (const file of supported.slice(0, 30)) {
+          update('Reading ' + file.name.slice(0, 120) + '…');
+          try { const source = await readFile(file, signal); live(); add(source); }
+          catch (error) { live(); issues.push(file.name.slice(0, 120) + ' · ' + error.message); }
+        }
+        if (supported.length > 30) issues.push('Choose additional files individually to review them.');
+      });
+    }
+
+    function automaticLink(value) {
+      const url = R.httpsUrl(value);
+      if (!url || url.search || /(?:^|\.)(memsource\.com|phrase\.com|googleapis\.com|googleusercontent\.com)$/.test(url.hostname)
+        || ['accounts.google.com', 'mail.google.com'].includes(url.hostname) || W.driveLink(url.href)) return null;
+      const path = decodeURIComponent(url.pathname);
+      if (/(?:^|[\W_])(accept|decline|complete|unsubscribe|reset|verify|signin|login|logout|token|invitation|track)(?:[\W_]|$)/i.test(path)) return null;
+      return url.href;
+    }
+
+    async function publicSources(links, job, signal, live, scope) {
+      if (!links.length) return;
+      const result = await request('/discover-links', {mode: scope, links: links.slice(0, 6), locale: job.targetLang || ''}, signal);
+      live();
+      for (const source of result.sources || []) {
+        if (source.content) {
+          try {
+            const data = Uint8Array.from(atob(source.content), character => character.charCodeAt(0));
+            const doc = await R.readFile(new File([data], source.title));
+            live();
+            add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined);
+          } catch (error) { live(); issues.push(source.title + ' · ' + error.message); }
+        } else {
+          const text = R.cleanText(source.text);
+          add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined);
+        }
+      }
+      issues.push(...(result.issues || []));
+    }
+
+    async function addLink() {
+      const raw = $('referenceLink').value.trim();
+      const url = R.httpsUrl(raw.includes('://') ? raw : 'https://' + raw);
+      if (!url) throw Error('Enter a public HTTPS link or a Google Drive reference.');
+      seeds.add(url.href);
+      $('referenceLink').value = '';
+      if (mode === 'full') return full();
+      await operation(async (job, signal, live, update) => {
+        issues = [];
+        update('Reading the reference link…');
+        if (W.driveLink(url.href)) {
+          if (!W.grants().includes('drive')) throw Error('Connect Drive in Setup to read this link.');
+          const results = await W.findDrive([url.href], job, signal, file => readFile(file, signal));
+          live();
+          results.sources.forEach(source => add(source, url.href));
+          issues.push(...results.issues);
+        } else await publicSources([url.href], job, signal, live, 'enhanced');
+      });
+    }
+
+    async function full() {
+      if (mode !== 'full') return;
+      await operation(async (job, signal, live, update) => {
+        contact = null;
+        $('referenceDraft').hidden = true;
+        issues = [];
+        const grants = W.grants();
+        const links = [...seeds];
+        if (grants.includes('mail')) {
+          update('Looking for the assignment email…');
+          try {
+            const found = await W.findEmail(job, signal, file => readFile(file, signal));
+            live();
+            found.sources.forEach(source => add(source));
+            contact = found.contact;
+            if (found.issue) issues.push(found.issue);
+            issues.push(...(found.issues || []));
+            links.push(...found.links);
+          } catch (error) { live(); issues.push('Gmail · ' + error.message); }
+        }
+        const linked = [...links, ...[...sources.values()].flatMap(source => source.links || [])];
+        if (grants.includes('drive')) {
+          update('Reading related Drive references…');
+          try {
+            const drive = await W.findDrive(linked, job, signal, file => readFile(file, signal));
+            live();
+            drive.sources.forEach(source => add(source));
+            issues.push(...drive.issues);
+          } catch (error) { live(); issues.push('Drive · ' + error.message); }
+        } else if (linked.some(W.driveLink)) issues.push('Connect Drive to open the assignment’s Drive links.');
+        const publicLinks = [...new Set([...seeds].filter(link => !W.driveLink(link)).concat(linked.flatMap(link => {
+          try { return automaticLink(link) || []; } catch { return []; }
+        })))];
+        if (publicLinks.length) {
+          update('Checking the linked websites…');
+          try { await publicSources(publicLinks, job, signal, live, 'full'); }
+          catch (error) { live(); issues.push(error.message); }
+        }
+        if (!sources.size && !issues.length) issues.push(W.configured()
+          ? 'Connect Gmail or Drive in Setup, or give Full a website to start from.'
+          : 'Add a project or company link to start. Google sources appear in configured builds.');
+      });
+    }
+
+    function setMode(next) {
+      if (!modes.includes(next)) return;
+      if (next !== mode) onContextChange();
+      mode = next;
+      status = '';
+      $('referenceDraft').hidden = true;
+      render();
+      return full();
+    }
+
+    function draft(extension) {
+      if (!contact) return;
+      const subject = /^re:/i.test(contact.subject) ? contact.subject : 'Re: ' + (contact.subject || 'Translation assignment');
+      const body = extension ? 'Could we extend the deadline for this assignment to [proposed date, time and time zone]?'
+        + (contact.deadline ? '\n\nThe assignment currently lists ' + contact.deadline + '.' : '') + '\n\nPlease let me know what works for you.'
+        : 'Could you clarify [question about this assignment]?' + '\n\nThanks for your help.';
+      $('referenceDraftText').value = `To: ${contact.address}\nSubject: ${subject}\n\nHi,\n\n${body}\n\nBest regards,`;
+      $('referenceDraft').hidden = false;
+      $('referenceDraftText').focus();
+    }
+
+    $('discoveryMode').onchange = () => guard(() => setMode($('discoveryMode').value));
+    $('discoveryDefault').onchange = () => {
+      localStorage.setItem(modeKey, $('discoveryDefault').value);
+      event('Default Discovery saved for new jobs.');
+    };
+    $('chooseReferences').onclick = () => $('referenceFiles').click();
+    $('chooseFolder').onclick = () => $('referenceFolder').click();
+    $('referenceFiles').onchange = () => guard(() => acceptFiles($('referenceFiles')));
+    $('referenceFolder').onchange = () => guard(() => acceptFiles($('referenceFolder')));
+    $('referenceLinkForm').onsubmit = form => { form.preventDefault(); guard(addLink); };
+    $('references').oninput = onContextChange;
+    $('findReferences').onclick = () => guard(full);
+    $('draftQuery').onclick = () => draft(false);
+    $('draftExtension').onclick = () => draft(true);
+    $('copyReferenceDraft').onclick = () => guard(async () => {
+      await navigator.clipboard.writeText($('referenceDraftText').value);
+      event('Draft copied.');
+    });
+    for (const [id, scope] of [['connectGmail', 'mail'], ['connectDrive', 'drive']]) {
+      $(id).onclick = () => guard(async () => { await W.connect(scope); render(); event('Google source connected.'); });
+    }
+    $('disconnectGoogle').onclick = () => guard(async () => {
+      await W.disconnect();
+      for (const [id, source] of sources) {
+        if (['assignment', 'attachment', 'drive'].includes(source.kind) || (source.url && !source.origin)) sources.delete(id);
+      }
+      onContextChange();
+      contact = null;
+      $('referenceDraft').hidden = true;
+      render();
+      event('Google sources disconnected.');
+    });
+    return {render, reset, stop, full, setMode, mode: () => mode,
+      evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows)};
+  }
+
+  root.CATSourcePanel = {create};
+})(globalThis);

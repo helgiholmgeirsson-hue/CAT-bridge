@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CAT Bridge</title><link rel="stylesheet" href="panel.css"></head><body>
-<header><div class="brand"><div class="logo">CB</div><div><h1>CAT Bridge</h1><p>Version 0.5.0</p></div></div><span class="pill" id="status">Not attached</span></header>
+<header><div class="brand"><div class="logo">CB</div><div><h1>CAT Bridge</h1><p id="version">Version 0.6.0</p></div></div><span class="pill" id="status">Not attached</span></header>
 <section class="job">
   <div class="jobline"><span id="job">No job connected</span><button id="attach" class="primary">Attach tab</button></div>
   <div class="sub" id="workflow">Open Phrase or the synthetic demo.</div>
@@ -12,6 +12,9 @@
 <div class="tab" id="chat">
   <section id="tasks" aria-labelledby="taskHeading" hidden>
     <h2 id="taskHeading">What would you like to do?</h2>
+    <label id="editReviewLabel" for="editReviewMode" hidden>Edit review</label>
+    <select id="editReviewMode" hidden><option value="each">Review one suggestion at a time</option><option value="batch">Review suggestions as a batch</option><option value="automatic">Apply supported fixes and run QA</option></select>
+    <p id="editReviewHint" class="sub" hidden>Uses selected segments or the current Phrase view.</p>
     <div class="toolbar"><button id="previewTask" class="primary" hidden></button><button id="qaTask"></button></div>
   </section>
   <div id="messages" aria-live="polite"><div class="bubble assistant">Attach an editor tab to get started.</div></div>
@@ -27,7 +30,9 @@
 </div>
 <div class="tab" id="discovery" hidden>
   <section class="segcard" aria-labelledby="discoveryTitle">
-    <div class="jobline"><h2 id="discoveryTitle">Discovery</h2><span class="pill">Basic</span></div>
+    <div class="jobline"><h2 id="discoveryTitle">Discovery</h2><select id="discoveryMode" aria-label="Discovery for this job">
+      <option value="basic">Basic</option><option value="enhanced">Enhanced</option><option value="full">Full</option>
+    </select></div>
     <p id="discoveryStatus" role="status">Attach a Phrase job to get started.</p>
     <progress id="discoveryProgress" aria-label="Segments checked for CAT matches" hidden></progress>
     <div id="discoveryFacts" class="discovery-facts" hidden></div>
@@ -39,6 +44,25 @@
     <input id="discoverySegment" type="search" inputmode="numeric" placeholder="Enter a segment number">
     <div id="discoveryMatches"></div>
   </details>
+  <section id="outsideReferences" class="segcard" hidden>
+    <div class="jobline"><h2>References for this job</h2><button id="findReferences" class="primary" hidden>Find references</button></div>
+    <p id="outsideStatus" class="sub" role="status"></p>
+    <div class="toolbar"><button id="chooseReferences">Choose files</button><button id="chooseFolder">Choose folder</button></div>
+    <input id="referenceFiles" type="file" multiple hidden>
+    <input id="referenceFolder" type="file" webkitdirectory multiple hidden>
+    <form id="referenceLinkForm" class="reference-link-form"><input id="referenceLink" inputmode="url" aria-label="Reference link" placeholder="File, folder or company link" required><button id="addReferenceLink" type="submit">Add link</button></form>
+    <details class="discovery-help"><summary>Paste reference text</summary>
+      <textarea id="references" rows="4" maxlength="36000" aria-label="Reference text" placeholder="Paste style guidance or terminology"></textarea>
+    </details>
+    <div id="referenceSources"></div>
+    <details id="referenceIssues" class="discovery-help" hidden><summary>References that need attention</summary><ul id="referenceIssueList"></ul></details>
+  </section>
+  <section id="assignmentContact" class="segcard" hidden>
+    <h2>Assignment contact</h2><p id="contactAddress"></p><p id="contactDeadline" class="sub"></p>
+    <div class="toolbar"><button id="draftQuery">Draft a query</button><button id="draftExtension">Draft a deadline request</button></div>
+    <div id="referenceDraft" hidden><textarea id="referenceDraftText" rows="8" aria-label="Email draft"></textarea>
+      <button id="copyReferenceDraft">Copy draft</button></div>
+  </section>
 </div>
 <div class="tab" id="segments" hidden>
   <div class="toolbar" id="demoFilters"><input id="sourceFilter" placeholder="Source filter"><input id="targetFilter" placeholder="Target filter"><button id="filter">Apply</button><button id="clearFilter">Clear</button></div>
@@ -57,23 +81,39 @@
 </div>
 <div class="tab" id="qa" hidden><div class="toolbar"><button id="runQA" class="primary">Run QA</button><button id="readQA">Read QA list</button><button id="moreQA" hidden>Show more</button><button id="previewQAFixes" hidden>Preview QA fixes</button></div><p class="sub" id="qaStatus">No QA results loaded.</p><div id="issues"></div></div>
 <div class="tab" id="setup" hidden>
+  <h2>Discovery</h2>
+  <label for="discoveryDefault">Default for new jobs</label>
+  <select id="discoveryDefault"><option value="basic">Basic</option><option value="enhanced">Enhanced</option><option value="full">Full</option></select>
+  <details class="discovery-help"><summary>What does each mode cover?</summary>
+    <p><strong>Basic</strong> reads the editor, including its TM, termbase and context notes.</p>
+    <p><strong>Enhanced</strong> adds the files, folders and links you choose.</p>
+    <p><strong>Full</strong> searches connected sources and related pages for this job, then finds any assignment contact and deadline.</p>
+  </details>
+  <section id="googleSourceSettings" hidden>
+    <h2>Google sources</h2><p class="sub">Allow read access once. Full uses it to find assignment emails, attachments and Drive references.</p>
+    <div class="toolbar"><button id="connectGmail">Connect Gmail</button><button id="connectDrive">Connect Drive</button><button id="disconnectGoogle" hidden>Disconnect Google sources</button></div>
+  </section>
+  <section id="managedAccount" hidden>
+    <h2>CAT Bridge account</h2><p id="accountState" class="sub"></p>
+    <div class="toolbar"><button id="signInAccount" class="primary">Sign in</button><button id="signOutAccount" hidden>Sign out</button></div>
+  </section>
+  <section id="localAISetup">
   <h2>Local backend</h2>
   <label for="token">Pairing token from the backend terminal</label>
   <input id="token" type="password" autocomplete="off" placeholder="Paste token">
   <div class="toolbar"><button id="connect">Connect</button><span class="sub" id="backendState">Not connected</span></div>
   <h2>OpenAI</h2>
-  <div class="toolbar"><span id="aiTermsState" class="sub"></span><button id="revokeAiTerms" hidden>Revoke AI permission</button></div>
   <label for="apiKey">OpenAI API key</label>
   <input id="apiKey" type="password" autocomplete="off" placeholder="Full secret key">
   <p class="sub">The test sends one sample request to OpenAI. The local backend keeps the key in memory for this session. <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI API keys</a></p>
   <div class="toolbar"><button id="configureAI" class="primary">Test and use key</button><button id="testAI">Test configured key</button><span id="aiState" class="sub" role="status"></span></div>
   <label for="mode">Demo editor provider</label>
   <select id="mode"><option value="mock">Offline synthetic demo</option><option value="api">OpenAI API (separate billing)</option></select>
+  </section>
+  <div class="toolbar"><span id="aiTermsState" class="sub"></span><button id="revokeAiTerms" hidden>Revoke AI permission</button></div>
   <label class="check"><input type="checkbox" id="includeCat"> Include mapped CAT pane text in API requests</label>
-  <label for="references">Session reference material (optional)</label>
-  <textarea id="references" rows="4" placeholder="Paste approved style guide or terminology excerpts"></textarea>
-  <small>References stay in this session and can be included when you request AI assistance.</small><hr>
+  <hr>
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
 </div>
-</main><footer><span id="event" role="status">Ready.</span></footer><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="panel.js"></script></body></html>
+</main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="panel.js"></script></body></html>
