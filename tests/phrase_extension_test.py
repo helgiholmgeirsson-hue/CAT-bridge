@@ -20,16 +20,23 @@ EDITED_TARGET = ' Gennemset dansk tekst\u00a0her. '
 
 
 def fixture_model(messages):
+    system = messages[0]['content']
     context = json.loads(messages[1]['content'])['data']
+    assert 'CAT Bridge startup brief' in system
     assert context['workflow'] == 'MTPE'
     assert context['targetLang'] == 'da-dk'
     assert context['jobContext']['editor'] == 'Phrase'
-    if 'Automatic editing is requested.' in messages[0]['content']:
+    discovery = context['jobContext']['discovery']
+    assert discovery['editorScan'] == {'read': 7, 'checked': 7, 'complete': True}
+    if 'Automatic editing is requested.' in system:
+        assert discovery['mode'] == 'basic' and discovery['references'] is None
         assert [row['id'] for row in context['segments']] == ['7']
         return {'answer': 'One justified correction.', 'proposals': [{
             'id': '7', 'target': 'Færdig måltekst.', 'reason': 'Fills a missing target.', 'automatic': True,
             'evidence': [{'kind': 'source', 'excerpt': 'Example source 7'}],
         }]}
+    assert discovery['mode'] == 'full'
+    assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 3, 'issueCount': 1}
     assert [row['id'] for row in context['segments']] == ['1', '7']
     assert context['references'] == f'Practice brief\n{REFERENCE}'
     assert [row['id'] for row in context['catEvidence']] == ['1', '7']
@@ -183,10 +190,12 @@ def verify_phrase_extension():
         assert payload['links'] == ['https://company.example/'] and payload['locale'] == 'da-dk'
         sources = [{'title': 'Company web page', 'url': 'https://company.example/', 'kind': 'website',
                     'text': 'Clothing for everyday use.'}]
+        issues = []
         if payload['mode'] == 'full':
             sources.append({'title': 'Danish collection', 'url': 'https://company.example/da', 'kind': 'website',
                             'text': 'Tøj til hverdagen.'})
-        return {'sources': sources, 'issues': []}
+            issues.append('https://company.example/guide · The site returned HTTP 403.')
+        return {'sources': sources, 'issues': issues}
 
     with patch.object(server, 'KEY', 'sk-fixture-only'), patch.object(server, 'openai_json', fixture_model), \
             patch.object(server, 'discover_links', linked_references):

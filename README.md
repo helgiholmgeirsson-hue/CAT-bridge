@@ -20,7 +20,9 @@ Discovery reports the number of segments and match checks it verified. Clear Phr
 
 ## Review and QA
 
-Open **Chat** and choose the suggested task for the assigned translation, MTPE, or revision workflow. Accept the AI processing terms on first use if your project permits OpenAI processing. The acceptance is saved in the browser, and you can revoke it in **Setup**. The model receives the relevant editor evidence and extracts from references for the chosen scope. Expand **Why** to see the reason and verified excerpts with their source and line where available.
+Open **Chat** and choose the suggested task for the assigned translation, MTPE, or revision workflow. Accept the AI processing terms on first use if your project permits OpenAI processing. The acceptance is saved in the browser, and you can revoke it in **Setup**.
+
+The [startup brief](backend/editor_brief.py) accompanies each AI request. It explains the assigned linguist’s role, how to use the job’s references, what counts as a justified edit, and how to report Phrase actions. Each request also includes the applicable job evidence and separate coverage for the editor scan and reference search. Expand **Why** to see each proposal’s reason and verified excerpts with their source and line where available.
 
 - **Review one suggestion at a time** shows editable proposals with **Apply & next** and **Skip**. Use **View all** to review a batch.
 - **Review suggestions as a batch** starts in the batch view. Apply selected changes or the whole proposed batch.

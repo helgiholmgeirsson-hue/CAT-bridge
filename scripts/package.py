@@ -83,7 +83,7 @@ def package(output):
         for name, data in sorted(assets.items()):
             archive.writestr(name, data)
     extras = [ROOT / name for name in ('README.md', 'PRIVACY.md', 'START-WINDOWS.bat')]
-    extras += [ROOT / 'backend' / name for name in ('server.py', 'discovery.py', 'hosted.py', 'demo.html',
+    extras += [ROOT / 'backend' / name for name in ('server.py', 'editor_brief.py', 'discovery.py', 'hosted.py', 'demo.html',
                                                    'requirements-hosted.txt', 'Dockerfile')]
     with ZipFile(install, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(assets.items()):

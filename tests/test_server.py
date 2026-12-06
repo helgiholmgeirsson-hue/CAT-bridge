@@ -121,9 +121,24 @@ class PairingTests(unittest.TestCase):
         user = json.loads(sent['messages'][1]['content'])
         self.assertEqual(user['instruction'], 'Neutral')
         self.assertEqual(user['data']['history'][0]['assistant'], question['prompt'])
-        self.assertIn('machine translation post-editing assignment', sent['messages'][0]['content'])
+        system = sent['messages'][0]['content']
+        self.assertIn('CAT Bridge startup brief', system)
+        self.assertIn('machine translation post-editing assignment', system)
+        self.assertIn('exactly one focused question', system)
         self.assertEqual(user['data']['jobContext'], payload['jobContext'])
         self.assertEqual(user['data']['qaWarnings'], payload['qaWarnings'])
+
+    def test_chat_discards_suggestions_that_repeat_the_current_target(self):
+        row = {'id': '1', 'source': 'NIGHT SHIFT', 'target': 'NIGHT SHIFT',
+               'locked': False, 'confirmed': False, 'tagged': False}
+        payload = {'message': 'Review the existing title.', 'mode': 'api', 'authorized': True,
+                   'workflow': 'MTPE', 'segments': [row]}
+        answer = {'answer': 'Keep the title.', 'proposals': [
+            {'id': '1', 'target': row['target'], 'reason': 'Use the approved title.'},
+        ]}
+        with patch.object(server, 'openai_json', return_value=answer):
+            status, result = self.post('/chat', body=json.dumps(payload))
+        self.assertEqual((status, result['proposals']), (200, []))
 
     def test_chat_keeps_evidence_from_the_submitted_job_context(self):
         row = {'id': '1', 'source': 'Shop the example', 'target': 'Køb eksemplet',

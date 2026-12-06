@@ -900,7 +900,11 @@ function makeRequest(message,rows,mode,warnings=[]) {
         editor:snap.nativePhrase?'Phrase':snap.demo?'Demo':'Mapped reader',
         status:snap.jobStatus??null, coverage:snap.coverage??'mounted',
         rowsRead:snap.segments.length, rowsInView:snap.expected??null, totalRows:snap.jobTotal??null,
-        ...(found && {discovery:{mode:sourcePanel.mode(), checked:found.checked, complete:found.complete}}),
+        ...(snap.nativePhrase && {discovery:{
+          mode:sourcePanel.mode(),
+          editorScan:found ? {read:found.read, checked:found.checked, complete:found.complete} : null,
+          references:sourcePanel.referenceStatus(),
+        }}),
       },
       qaWarnings,
       catEvidence,

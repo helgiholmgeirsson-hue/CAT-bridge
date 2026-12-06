@@ -28,6 +28,7 @@
     let seeds = new Set();
     let contact = null;
     let issues = [];
+    let searchState = 'not_started';
     let sequence = 0;
 
     function render() {
@@ -104,6 +105,7 @@
       seeds.clear();
       contact = null;
       issues = [];
+      searchState = 'not_started';
       sequence = 0;
       $('referenceDraft').hidden = true;
       $('referenceDraftText').value = '';
@@ -142,10 +144,12 @@
       try {
         await action(job, controller.signal, live, update);
         live();
+        searchState = issues.length ? 'incomplete' : 'finished';
         onContextChange();
         status = '';
       } catch (error) {
         if (active !== controller || current()?.attachment !== job.attachment) return;
+        searchState = 'incomplete';
         status = timedOut ? 'Reference search timed out. Completed findings are available.'
           : error.name === 'AbortError' ? 'Reference search stopped.' : error.message;
       } finally {
@@ -331,7 +335,10 @@
       event('Google sources disconnected.');
     });
     return {render, reset, stop, full, setMode, mode: () => mode,
-      evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows)};
+      evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows),
+      referenceStatus: () => mode === 'basic' ? null : {
+        state: active ? 'running' : searchState, sourcesRead: sources.size, issueCount: issues.length,
+      }};
   }
 
   root.CATSourcePanel = {create};
