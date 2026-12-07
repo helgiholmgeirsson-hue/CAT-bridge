@@ -184,6 +184,8 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   byId('attach').click();
   await expect(() => byId('status').textContent === 'Phrase connected' && status() === 'Discovery complete.'
     && byId('toolTray').hidden && backendCalls.length === 0, 'Attach to the hidden tab address and discover locally');
+  await expect(() => !byId('referencePrompt').hidden && !byId('promptSkip').disabled, 'Offer optional material after discovering an empty job');
+  byId('promptSkip').click();
   await expect(() => !byId('tasks').hidden && byId('previewTask').textContent === 'Preview post-edits',
     'Offer the assigned MTPE action');
   document.querySelector('[data-tab="segments"]').click();

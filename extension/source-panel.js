@@ -7,7 +7,7 @@
     drive: 'Google Drive', website: 'Company site'};
   const modes = ['basic', 'enhanced', 'full'];
 
-  function create({current, request, guard, event, onContextChange, editorOnly}) {
+  function create({current, request, guard, event, onContextChange, editorOnly, showSources, afterThreadSelection}) {
     const $ = id => document.getElementById(id);
     const put = (id, value) => { $(id).textContent = value; };
     const node = (name, value, css) => {
@@ -29,6 +29,7 @@
     let contact = null;
     let issues = [];
     let searchState = 'not_started';
+    let sourceVersion = 0;
     let sequence = 0;
     let thread = '';
     let choices = [];
@@ -50,7 +51,7 @@
     }
 
     function clearGoogleSources() {
-      for (const [id, source] of sources) if (source.automatic) sources.delete(id);
+      for (const [id, source] of sources) if (source.automatic) { sources.delete(id); sourceVersion++; }
       choices = [];
       privateLinks.clear();
       contact = null;
@@ -124,7 +125,9 @@
       const attached = Boolean(current());
       $('discoveryMode').value = mode;
       $('discoveryMode').disabled = !attached || Boolean(active) || editorOnly();
-      $('outsideReferences').hidden = !attached || mode === 'basic';
+      $('outsideReferences').hidden = !attached || editorOnly();
+      $('referenceDrop').setAttribute('aria-busy', String(Boolean(active)));
+      $('references').disabled = Boolean(active);
       $('findReferences').hidden = mode !== 'full';
       $('findReferences').disabled = Boolean(active);
       $('referenceLink').disabled = Boolean(active);
@@ -194,7 +197,7 @@
       if (!picker.hidden) {
         picker.append(node('p', 'Which email thread belongs to this job?'));
         for (const choice of choices) picker.append(action([choice.title, choice.detail].filter(Boolean).join(' · '),
-          async () => { thread = choice.id; await full(); }));
+          async () => { const attached=current()?.attachment; thread = choice.id; await full(); if (current()?.attachment===attached) afterThreadSelection?.(); }));
       }
       const privateBox = $('privateReferences');
       privateBox.hidden = !privateLinks.size || mode === 'basic';
@@ -225,6 +228,7 @@
       $('referenceDraft').hidden = true;
       $('referenceDraftText').value = '';
       $('referenceLink').value = '';
+      $('referenceDrop').classList.remove('dragging');
     }
 
     function stop() { active?.abort(); }
@@ -238,6 +242,8 @@
         if (!issues.includes('The job has reached the 30-reference display limit.')) issues.push('The job has reached the 30-reference display limit.');
         return;
       }
+      if (existing && existing.text === source.text && existing.title === source.title && (automatic || !existing.automatic)) return;
+      sourceVersion++;
       const id = existing?.id || `ref-${++sequence}`;
       sources.set(id, {...source, id, key, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)});
     }
@@ -245,7 +251,9 @@
     async function operation(action) {
       const job = current();
       if (!job) throw Error('Attach the Phrase job first.');
+      if (editorOnly()) throw Error('Sign in to CAT Bridge to add project references.');
       if (active) throw Error('A reference search is already running.');
+      const startingVersion = sourceVersion;
       const controller = new AbortController();
       active = controller;
       let timedOut = false;
@@ -253,13 +261,12 @@
       const live = () => {
         if (current()?.attachment !== job.attachment || controller.signal.aborted) throw new DOMException('Discovery was stopped', 'AbortError');
       };
-      const update = message => { live(); status = message; render(); };
+      const update = message => { live(); status = message; event(message); render(); };
       render();
       try {
         await action(job, controller.signal, live, update);
         live();
         searchState = issues.length ? 'incomplete' : 'finished';
-        onContextChange();
         status = '';
       } catch (error) {
         if (active !== controller || current()?.attachment !== job.attachment) return;
@@ -268,7 +275,17 @@
           : error.name === 'AbortError' ? 'Reference search stopped.' : error.message;
       } finally {
         clearTimeout(timeout);
-        if (active === controller) { active = null; render(); }
+        if (active === controller) {
+          active = null;
+          if (current()?.attachment === job.attachment && sourceVersion !== startingVersion) {
+            if (mode === 'basic' && sources.size) mode = 'enhanced';
+            onContextChange();
+          }
+          render();
+          if (current()?.attachment === job.attachment) event(status || (sources.size
+            ? sources.size + (sources.size === 1 ? ' reference' : ' references') + ' loaded for this job.'
+            : 'No additional references loaded.'));
+        }
       }
     }
 
@@ -307,24 +324,35 @@
       }
     }
 
-    function acceptFiles(input) {
-      const files = Array.from(input.files);
-      input.value = '';
-      if (!files.length) return;
-      return operation(async (_job, signal, live, update) => {
+    async function acceptFiles(items) {
+      if (!items.length) return;
+      let importedEmail = false;
+      const owner = current()?.attachment;
+      await operation(async (_job, signal, live, update) => {
         issues = [];
-        const supported = files.filter(file => R.formats.test(file.name) || /\.(pdf|eml)$/i.test(file.name));
-        if (supported.length !== files.length) issues.push(`${files.length - supported.length} files use unsupported formats.`);
-        for (const file of supported.slice(0, 30)) {
-          update('Reading ' + file.name.slice(0, 120) + '…');
+        let supported = 0, skipped = 0;
+        update('Reading reference files…');
+        for await (const {file, path} of R.droppedFiles(items, signal, message => { live(); issues.push(message); })) {
+          live();
+          if (!R.formats.test(file.name) && !/\.(pdf|eml)$/i.test(file.name)) { skipped++; continue; }
+          if (++supported > 30) { issues.push('Only the first 30 supported files were read in this import.'); break; }
+          const title = path || file.webkitRelativePath || file.name;
+          update('Reading ' + title.slice(-120) + '…');
           try {
-            if (/\.eml$/i.test(file.name)) await addEmail(file,signal,live);
-            else {const source=await readFile(file,signal);live();add(source);}
-          }
-          catch (error) { live(); issues.push(file.name.slice(0, 120) + ' · ' + error.message); }
+            if (/\.eml$/i.test(file.name)) {
+              await addEmail(file, signal, live);
+              importedEmail = true;
+            } else {
+              const source = await readFile(file, signal);
+              live();
+              add({...source, title:title.slice(-180)});
+            }
+          } catch (error) { live(); issues.push(title.slice(-120) + ' · ' + error.message); }
         }
-        if (supported.length > 30) issues.push('Choose additional files individually to review them.');
-      }).then(()=>mode==='full' && files.some(file=>/\.eml$/i.test(file.name)) ? full() : undefined);
+        if (skipped) issues.push(skipped + (skipped === 1 ? ' file uses' : ' files use') + ' an unsupported format.');
+        if (!supported && !skipped && !issues.length) issues.push('The selected folder is empty.');
+      });
+      if (mode === 'full' && importedEmail && current()?.attachment === owner && searchState === 'finished') await full();
     }
 
     function automaticLink(value) {
@@ -345,7 +373,7 @@
       return true;
     }
 
-    async function publicSources(links, job, signal, live, scope) {
+    async function publicSources(links, job, signal, live, scope, automatic = false) {
       if (!links.length) return;
       const result = await request('/discover-links', {mode: scope, links: links.slice(0, 6), locale: job.targetLang || ''}, signal);
       live();
@@ -353,13 +381,13 @@
         if (source.content) {
           try {
             const data = Uint8Array.from(atob(source.content), character => character.charCodeAt(0));
-            const doc = await R.readFile(new File([data], source.title));
+            const doc = await readFile(new File([data], source.title), signal);
             live();
-            add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined, scope === 'full');
+            add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined, automatic);
           } catch (error) { live(); issues.push(source.title + ' · ' + error.message); }
         } else {
           const text = R.cleanText(source.text);
-          add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined, scope === 'full');
+          add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined, automatic);
         }
       }
       issues.push(...(result.issues || []));
@@ -371,6 +399,7 @@
       if (!url) throw Error('Enter a public HTTPS link or a Google Drive reference.');
       seeds.add(url.href);
       $('referenceLink').value = '';
+      if (mode === 'basic') mode = 'enhanced';
       if (mode === 'full') return full();
       await operation(async (job, signal, live, update) => {
         issues = [];
@@ -382,7 +411,7 @@
           live();
           results.sources.forEach(source => add(source, url.href));
           issues.push(...results.issues);
-        } else await publicSources([url.href], job, signal, live, 'enhanced');
+        } else await publicSources([url.href], job, signal, live, 'full');
       });
     }
 
@@ -434,7 +463,7 @@
         })))];
         if (publicLinks.length) {
           update('Checking the linked websites…');
-          try { await publicSources(publicLinks, job, signal, live, 'full'); }
+          try { await publicSources(publicLinks, job, signal, live, 'full', true); }
           catch (error) { live(); issues.push(error.message); }
         }
         if (!sources.size && !issues.length) issues.push(W.configured()
@@ -465,17 +494,47 @@
       $('referenceDraftText').focus();
     }
 
-    $('discoveryMode').onchange = () => guard(() => setMode($('discoveryMode').value));
+    $('discoveryMode').onchange = () => guard(() => {
+      const next = $('discoveryMode').value;
+      if (next !== 'basic') showSources?.();
+      return setMode(next);
+    });
     $('discoveryDefault').onchange = () => {
       localStorage.setItem(modeKey, $('discoveryDefault').value);
       event('Default Discovery saved for new jobs.');
     };
     $('chooseReferences').onclick = () => $('referenceFiles').click();
     $('chooseFolder').onclick = () => $('referenceFolder').click();
-    $('referenceFiles').onchange = () => guard(() => acceptFiles($('referenceFiles')));
-    $('referenceFolder').onchange = () => guard(() => acceptFiles($('referenceFolder')));
+    for (const id of ['referenceFiles','referenceFolder']) {
+      const input = $(id);
+      input.onchange = () => {
+        const items = Array.from(input.files, file => ({file}));
+        input.value = '';
+        guard(() => acceptFiles(items));
+      };
+    }
+    const drop = $('referenceDrop');
+    drop.ondragover = e => {
+      if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = active ? 'none' : 'copy';
+      if (!active) drop.classList.add('dragging');
+    };
+    drop.ondragleave = e => {
+      if (!drop.contains(e.relatedTarget)) drop.classList.remove('dragging');
+    };
+    drop.ondrop = e => {
+      e.preventDefault();
+      drop.classList.remove('dragging');
+      const items = R.captureDrop(e.dataTransfer);
+      guard(() => acceptFiles(items));
+    };
     $('referenceLinkForm').onsubmit = form => { form.preventDefault(); guard(addLink); };
-    $('references').oninput = onContextChange;
+    $('references').oninput = () => {
+      if (mode === 'basic' && $('references').value.trim()) mode = 'enhanced';
+      onContextChange();
+      render();
+    };
     $('findReferences').onclick = () => guard(full);
     $('draftQuery').onclick = () => draft(false);
     $('draftExtension').onclick = () => draft(true);
@@ -492,7 +551,10 @@
       await navigator.clipboard.writeText($('referenceDraftText').value);
       event('Draft copied.');
     });
-    return {render, reset, stop, full, setMode, defaultMode, canDraft:()=>mode==='full' && Boolean(contact),
+    return {render, reset, stop, full, setMode, defaultMode,
+      hasReferences: () => mode !== 'basic' && Boolean(sources.size || $('references').value.trim()),
+      needsSelection: () => mode === 'full' && choices.length > 0,
+      hasIssues: () => issues.length > 0 || searchState === 'incomplete', canDraft:()=>mode==='full' && Boolean(contact),
       draftQuery:question=>draft(false,question), sourceUrl:id=>sources.get(id)?.url,
       setDefault:value=>{if(modes.includes(value))localStorage.setItem(modeKey,value);}, mode: () => mode,
       evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows),

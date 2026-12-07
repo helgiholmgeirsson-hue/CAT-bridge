@@ -183,6 +183,18 @@ async function testWorkspacePanel() {
   button('settingsSourceAccess','Disconnect Google sources').click();
   await done;
   if ($('referenceSources').children.length || !$('privateReferences').hidden || !$('assignmentContact').hidden) throw Error('Disconnect clears connected findings.');
+  panel.reset();
+  await panel.setMode('basic');
+  const file = (name, value) => ({isFile:true, name, fullPath:'/Reference set/Rules/'+name,
+    file: ok => ok(new File([value],name))});
+  const entries = [[file('Style.txt','Keep the registered name.')], [file('Terms.txt','Use the approved term.')], []];
+  const folder = {isDirectory:true,name:'Reference set',createReader:()=>({readEntries:ok=>ok(entries.shift())})};
+  $('referenceDrop').ondrop({preventDefault(){},dataTransfer:{items:[{kind:'file',webkitGetAsEntry:()=>folder}]}});
+  await done;
+  if (panel.mode()!=='enhanced' || !panel.hasReferences() || $('referenceSources').children.length!==2
+      || !$('referenceSources').textContent.includes('Reference set/Rules/Terms.txt')) throw Error('Read every drop batch and keep relative paths');
+  const excerpts=panel.evidence([{source:'registered name',target:''}]).flatMap(source=>source.passages);
+  if (!excerpts.some(p=>p.text==='Keep the registered name.')) throw Error('Dropped file text must reach review evidence');
   return 'Full Discovery panel passed: account picker, thread choice, private links, source citations and disconnect.';
 }
 
@@ -262,6 +274,8 @@ async function testManagedPanel() {
     'Attach the active Phrase frame and discover it without a click');
   if (el('workspace').hidden || !el('attach').hidden || scans() !== 1) throw Error('Discovery should attach the active job once.');
 
+  if (el('referencePrompt').hidden) throw Error('Missing reference choice after sign-in and Discovery.');
+  el('promptSkip').click();
   nav('discovery');
   if (el('discovery').hidden || el('chat').hidden) throw Error('Discovery opens beside the persistent conversation.');
   nav('setup');
@@ -271,6 +285,7 @@ async function testManagedPanel() {
   }
   if (!el('localAISetup').hidden || el('managedAccount').hidden) throw Error('Managed Settings should omit local key fields.');
 
+  el('closeTool').click();
   el('modeChoices').querySelector('[data-mode="each"]').click();
   await wait(() => managedFixture.requests === 1 && el('questionTitle').textContent.includes('need no edits') && !el('previewTask').disabled, 'Group unchanged targets after review');
   if (el('proposalTarget1') || el('messages').textContent.includes('Reviewed fixture segments.')) throw Error('Keep no-change rows and duplicate summaries out of review.');

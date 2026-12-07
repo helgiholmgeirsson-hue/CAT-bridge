@@ -32,13 +32,27 @@
     <div class="sub" id="workflow"></div>
     <p class="sub" id="editorForegroundHint" role="status" hidden></p>
   </section>
-<nav aria-label="Job tools">
-  <button class="nav" data-tab="discovery" aria-controls="discovery" aria-expanded="false">Discovery</button>
-  <button class="nav" data-tab="segments" aria-controls="segments" aria-expanded="false">Segments</button>
-  <button class="nav" data-tab="qa" aria-controls="qa" aria-expanded="false">QA</button>
-  <button class="nav" data-tab="setup" aria-controls="setup" aria-expanded="false">Settings</button>
-</nav>
+<div class="workbar">
+  <ol id="stageTrack" aria-label="Job progress" hidden><li>Discovery</li><li>Review</li><li>QA</li></ol>
+  <div class="work-actions">
+    <button id="jobReferences" aria-controls="jobSources" hidden>References</button>
+    <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary>
+      <div class="tools-menu">
+        <button id="backToJobs" hidden>Back to jobs</button>
+        <button class="nav" data-tab="discovery" aria-controls="discovery">Discovery details</button>
+        <button class="nav" data-tab="segments" aria-controls="segments">Segment list</button>
+        <button class="nav" data-tab="qa" aria-controls="qa">QA results</button>
+        <button class="nav" data-tab="setup" aria-controls="setup">Settings</button>
+      </div>
+    </details>
+  </div>
+</div>
+<section id="jobPicker" class="picker" hidden aria-labelledby="jobPickerTitle">
+  <div class="jobline"><h2 id="jobPickerTitle">Choose a job</h2><button id="refreshJobs">Refresh list</button></div>
+  <p id="jobListStatus" class="sub" role="status"></p><div id="listedJobs"></div>
+</section>
 <div id="toolTray" hidden>
+  <div class="tray-heading"><button id="closeTool" class="quiet">Back</button></div>
 <div class="tab" id="discovery" hidden>
   <section class="segcard" aria-labelledby="discoveryTitle">
     <div class="jobline"><h2 id="discoveryTitle">Discovery</h2><select id="discoveryMode" aria-label="Discovery for this job">
@@ -55,15 +69,21 @@
     <input id="discoverySegment" type="search" inputmode="numeric" placeholder="Enter a segment number">
     <div id="discoveryMatches"></div>
   </details>
+</div>
+<div class="tab" id="jobSources" hidden>
   <section id="outsideReferences" class="segcard" hidden>
     <div class="jobline"><h2>References for this job</h2><button id="findReferences" class="primary" hidden>Find references</button></div>
     <p id="outsideStatus" class="sub" role="status"></p>
     <div id="discoverySourceAccess" hidden></div>
     <div id="assignmentChoices" hidden></div>
     <div id="privateReferences" hidden></div>
-    <div class="toolbar"><button id="chooseReferences">Choose files</button><button id="chooseFolder">Choose folder</button></div>
+    <div class="drop-zone" id="referenceDrop" role="group" aria-labelledby="dropTitle">
+      <strong id="dropTitle">Drop files or folders here</strong>
+      <div class="toolbar"><button id="chooseReferences" type="button">Choose files</button><button id="chooseFolder" type="button">Choose folder</button></div>
+    </div>
     <input id="referenceFiles" type="file" multiple hidden>
     <input id="referenceFolder" type="file" webkitdirectory multiple hidden>
+    <label for="referenceLink">Website, shared folder or file link</label>
     <form id="referenceLinkForm" class="reference-link-form"><input id="referenceLink" inputmode="url" aria-label="Reference link" placeholder="File, folder or company link" required><button id="addReferenceLink" type="submit">Add link</button></form>
     <details class="discovery-help"><summary>Paste reference text</summary>
       <textarea id="references" rows="4" maxlength="36000" aria-label="Reference text" placeholder="Paste style guidance or terminology"></textarea>
@@ -77,6 +97,7 @@
     <div id="referenceDraft" hidden><textarea id="referenceDraftText" rows="8" aria-label="Email draft"></textarea>
       <button id="openReferenceDraft">Open in email app</button> <button id="copyReferenceDraft">Copy draft</button></div>
   </section>
+  <div class="source-return"><button id="continueReview" class="primary">Continue to review</button></div>
 </div>
 <div class="tab" id="segments" hidden>
   <details class="segcard">
@@ -142,11 +163,16 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.8.1</p>
+  <p class="sub">Version 0.9.0</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
-  <div class="conversation">
+  <div class="conversation" id="conversation">
+    <section id="referencePrompt" class="segcard" hidden aria-labelledby="referencePromptTitle">
+      <h2 tabindex="-1" id="referencePromptTitle">Add project references?</h2>
+      <p class="sub" id="promptDetail">No additional reference material is loaded for this job.</p>
+      <div class="toolbar"><button id="promptAdd" class="primary">Add references</button><button id="promptSkip">Not now</button></div>
+    </section>
     <section id="tasks" aria-labelledby="taskHeading" hidden>
       <h2 id="taskHeading">What would you like to do?</h2>
       <div id="modeChoices" class="mode-choices" hidden>
@@ -177,4 +203,4 @@
     <div class="toolbar"><button id="clearChat" class="quiet">Clear chat</button><button id="send" class="primary">Send</button></div>
   </div>
 </section>
-</main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>
+</main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="job-list.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>

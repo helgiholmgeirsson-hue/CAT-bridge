@@ -157,6 +157,45 @@
     return value.replace(/\r\n?/g, '\n').replace(/[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, maxText);
   }
 
+  // Capture handles before the drop event returns; browsers clear DataTransfer afterwards.
+  function captureDrop(transfer) {
+    const items = Array.from(transfer.items || []).filter(item => item.kind === 'file');
+    if (!items.length) return Array.from(transfer.files || [], file => ({file}));
+    return items.map(item => {
+      const entry = item.webkitGetAsEntry?.();
+      return entry ? {entry} : {file:item.getAsFile()};
+    });
+  }
+
+  async function* droppedFiles(items, signal, issue) {
+    async function* visit(entry) {
+      signal.throwIfAborted();
+      try {
+        if (entry.isFile) {
+          const file = await new Promise((ok, fail) => entry.file(ok, fail));
+          yield {file, path:entry.fullPath?.replace(/^\//, '') || file.name};
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          for (;;) {
+            signal.throwIfAborted();
+            const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
+            if (!batch.length) break;
+            for (const child of batch) yield* visit(child);
+          }
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        issue(entry.name + ' · Could not read this item.');
+      }
+    }
+    for (const item of items) {
+      signal.throwIfAborted();
+      if (item.entry) yield* visit(item.entry);
+      else if (item.file) yield item;
+      else issue('One dropped item could not be read. Try Choose files or Choose folder.');
+    }
+  }
+
   async function readFile(file) {
     if (!formats.test(file.name)) throw Error('Unsupported file type.');
     if (!file.size || file.size > maxFileBytes) throw Error('The file is empty or exceeds 6 MB.');
@@ -209,5 +248,5 @@
     return output;
   }
 
-  root.CATReferences = {formats, maxFileBytes, cleanText, httpsUrl, sourceUrl, textLinks, readFile, evidence};
+  root.CATReferences = {formats, maxFileBytes, cleanText, httpsUrl, sourceUrl, textLinks, readFile, evidence, captureDrop, droppedFiles};
 })(globalThis);

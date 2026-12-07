@@ -7,7 +7,11 @@
     const nonce = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const candidates = new Map();
+      const probe = () => chrome.tabs.sendMessage(tabId, {cat:true, op:'locatePhrase', jobId, nonce}).catch(() => {});
+      // A newly opened shell can finish loading before its editor frame installs the listener.
+      const retry = jobId ? setInterval(probe, 400) : null;
       const settlement = setTimeout(() => {
+        clearInterval(retry);
         chrome.runtime.onMessage.removeListener(identify);
         if (candidates.size === 1) {
           resolve(candidates.values().next().value);
@@ -16,7 +20,7 @@
         } else {
           reject(Error('No Phrase editor responded in the active tab. Reload the open job and attach again.'));
         }
-      }, 2000);
+      }, jobId ? 12000 : 2000);
       function identify(message, sender) {
         const identity = root.CATPhrase.editorIdentity(sender.url);
         if (sender.id !== chrome.runtime.id || sender.tab?.id !== tabId || !sender.documentId
@@ -31,11 +35,12 @@
         }
         if (identity.jobId !== jobId) return;
         clearTimeout(settlement);
+        clearInterval(retry);
         chrome.runtime.onMessage.removeListener(identify);
         resolve(connection);
       }
       chrome.runtime.onMessage.addListener(identify);
-      chrome.tabs.sendMessage(tabId, {cat: true, op: 'locatePhrase', jobId, nonce}).catch(() => {});
+      probe();
     });
   }
 

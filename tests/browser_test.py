@@ -46,6 +46,7 @@ try:
         q=rpc('runQA');assert len(q['issues'])==2 and q['more'];page.locator('#qaMore').click();q=rpc('qa');assert len(q['issues'])==3 and q['done']
         # Pair and request demo edits from an actual extension origin.
         panel.bring_to_front()
+        panel.locator('#moreTools summary').click()
         panel.locator('[data-tab="setup"]').click()
         panel.locator('#token').fill(token)
         panel.locator('#connect').click()

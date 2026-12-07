@@ -16,6 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+LIST_URL = 'https://cloud.memsource.com/web/job2/list'
 JOB_URL = 'https://cloud.memsource.com/web/job/Job99/translate'
 EDITOR_URL = 'https://editor.memsource.com/twe/translation/job/Project1:Job99'
 REFERENCE = 'Prefer everyday words in notices.'
@@ -140,6 +141,11 @@ def install_fixture_routes(context, capture=False):
         return route_request
 
     context.route('https://cloud.memsource.com/**', serve(JOB_URL, shell_html))
+    context.route(LIST_URL, lambda route: route.fulfill(content_type='text/html',body='''
+        <table id="job-list"><tr id="jobPart-Job99"><td class="jlc--file-info"><a href="#" class="twe">Practice job</a></td>
+        <td class="jobStatus">Accepted</td><td class="jlc--project">Training</td></tr>
+        <tr id="jobPart-Done88"><td class="jlc--file-info"><a href="#" class="twe">Finished job</a></td>
+        <td class="jobStatus">Completed</td></tr></table>'''))
     context.route('https://editor.memsource.com/**', serve(EDITOR_URL, editor_html))
 
 
@@ -205,19 +211,27 @@ def run_in_chromium(token):
                     job.screenshot(path=capture / f'{name}-phrase.png')
                     job.bring_to_front()
 
+            listing = context.new_page()
+            listing.goto(LIST_URL)
+            displayed_job = listing
             panel_click(panel.locator('#attach'))
+            expect(panel.locator('#listedJobs .job-choice')).to_have_count(1)
+            panel_click(panel.get_by_role('button', name='Practice job', exact=False))
+            displayed_job = job
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#workflow')).to_contain_text('MT Post-Editing')
             expect(panel.locator('#eligible')).to_have_text('2')
             expect(editor.locator('#status-bar-segments')).to_have_attribute('aria-label', 'Confirmed 1 segments out of 7')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
+            expect(panel.locator('#referencePrompt')).to_be_visible()
+            panel_click(panel.locator('#promptSkip'))
             panel_click(panel.locator('[data-tab="setup"]'))
             panel.locator('#token').fill(token)
             panel_click(panel.locator('#connect'))
             expect(panel.locator('#backendState')).to_contain_text('Connected')
-            panel_click(panel.locator('[data-tab="discovery"]'))
-            panel.locator('#discoveryMode').select_option('enhanced')
+            panel_click(panel.locator('#jobReferences'))
+            expect(panel.locator('#referenceDrop')).to_be_visible()
             document = BytesIO()
             with ZipFile(document, 'w', ZIP_DEFLATED) as archive:
                 archive.writestr('word/document.xml', '<w:document xmlns:w="word"><w:body>'
@@ -231,10 +245,12 @@ def run_in_chromium(token):
             panel.locator('#referenceLink').fill('https://company.example/')
             panel_click(panel.locator('#addReferenceLink'))
             expect(panel.locator('#referenceSources')).to_contain_text('Company web page')
+            panel_click(panel.locator('[data-tab="discovery"]'))
             panel.locator('#discoveryMode').select_option('full')
             expect(panel.locator('#referenceSources')).to_contain_text('Danish collection')
             expect(panel.locator('#referenceIssueList')).to_contain_text('This build cannot search Gmail or Drive.')
             expect(panel.locator('#referenceIssueList')).to_contain_text('HTTP 403')
+            panel_click(panel.locator('#continueReview'))
             panel_click(panel.locator('#previewTask'))
             expect(panel.locator('#questionTitle')).to_have_text('Accept AI processing terms')
             panel_click(panel.get_by_role('button', name='Accept and continue', exact=True))
@@ -307,7 +323,6 @@ def run_in_chromium(token):
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             assert first.locator('.twe_target .te_text_container').text_content() == EDITED_TARGET
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
-            panel_click(panel.locator('#attach'))
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#confirmed')).to_have_text('3')
@@ -414,6 +429,14 @@ def run_in_chromium(token):
             expect(panel.locator('#changeHistory')).to_have_count(0)
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             print('Verified guided, semi-automatic and fully automatic workflows, protected repetitions and exact restore.')
+            native.evaluate("fixture.rows.forEach(row=>row.confirmed=true);fixture.populate()")
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
+            panel_click(panel.get_by_role('button',name='Finish review',exact=True))
+            expect(panel.locator('#jobPicker')).to_be_visible()
+            expect(panel.locator('#listedJobs')).to_contain_text('Reviewed in CAT Bridge')
+            expect(listing.locator('#jobPart-Job99 .jobStatus')).to_have_text('Accepted')
+            expect(editor.locator('#job-status-button')).to_have_text('Accepted')
         finally:
             context.close()
 

@@ -27,6 +27,7 @@ function renderRunSummary() {
     return resume();
   },'primary'));
   if (run.stage==='handoff') {
+    if (run.finalTargets) box.append(button('Finish review',()=>finishReview(run),'primary'));
     const history=$('changeHistory');
     if (history) box.append(button('View changes',()=>{history.open=true;history.scrollIntoView({block:'start'});}));
   }
@@ -75,7 +76,7 @@ async function resolveReviewItem(run,id) {
   };
   const actions=(q?.choices||[]).map(label=>({label,run:()=>reply(label)}));
   if (sourcePanel.canDraft()) actions.push({label:'Draft a query',run:()=>{
-    setQuestion(null);toggle('discovery');sourcePanel.draftQuery('Could you clarify the following for segment '+id+'? '+title);
+    setQuestion(null);toggle('jobSources');sourcePanel.draftQuery('Could you clarify the following for segment '+id+'? '+title);
   }});
   setQuestion({title,detail:run.held.get(id)+' Reply in the conversation.',reply,actions,cancelLabel:'Later'});
 }
@@ -408,7 +409,10 @@ async function finishHandoff(run,qa) {
 
 function checkHandoff(run,view) {
   if (!run.finalTargets || !view || run.status!=='Ready for your review') return false;
-  if (view.viewSignature===run.view && view.segments.every(row=>C.same(row,run.finalTargets.get(row.id)))) return false;
+  if (view.viewSignature===run.view && view.jobStatus==='Accepted'
+    && view.jobTotal===run.finalTargets.size && view.expected===run.finalTargets.size
+    && (view.coverage!=='view' || view.segments.length===run.finalTargets.size)
+    && view.segments.every(row=>C.same(row,run.finalTargets.get(row.id)))) return false;
   run.finalTargets=null;
   run.status='Needs review';
   run.detail='The editor changed after the last check. Run Phrase QA again.';

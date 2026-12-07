@@ -2,6 +2,14 @@
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
+## Review a Phrase job
+
+Open the Phrase Jobs list and choose a file in CAT Bridge. The list shows accepted jobs on the current Phrase page. The extension opens the chosen editor and starts Discovery. You can also start from an open editor.
+
+After the editor scan and any configured reference search, CAT Bridge advances to Review. If no additional material is loaded, choose **Add references** or **Not now**. Drop files or folders in the reference area, use **Choose files** or **Choose folder**, or add a website, shared Drive link or direct file URL. The panel lists sources it could read and reports inaccessible items separately. Adding material to a Basic job enables Enhanced for that job. **References** reopens the same area during Review. Existing suggestions remain available for rechecking against the updated material.
+
+**More (⋯)** opens Discovery details, the segment list and Settings. **Finish review** returns to the job list after the final verified QA handoff and marks the job reviewed in this panel session. **Back to jobs** is available for leaving earlier. The translator controls completion in Phrase.
+
 ## Install the managed extension
 
 Extract the managed ZIP to a folder you can keep. Open Chrome’s Extensions page, enable Developer mode, select **Load unpacked** and choose the folder containing `manifest.json`. To upgrade an existing managed installation, replace the files in its folder and click **Reload** on CAT Bridge. Reload an open Phrase editor after installing or upgrading. The managed package connects to the hosted service and signs you in through the panel.
@@ -16,7 +24,7 @@ Open CAT Bridge from the Chrome toolbar. The managed build starts with **Continu
 | Enhanced | Editor resources plus the reference files, folders and links you choose. |
 | Full | Editor resources, relevant assignment email and attachments, linked Drive files, and related pages on linked company sites. It finds a reply address and deadline when the matching assignment contains them. |
 
-Set your default in **Settings**. Use the mode selector in **Discovery** to change the scope for the attached job. In the managed pilot, select **Full → Connect work account** during setup or in Discovery. Choose Gmail and Drive together or grant either service on its own. Check the email address Google returns and choose **Use this account**. Full reuses this connection for the same CAT Bridge account. When several threads match, select the assignment once for the attached job. Replies are read in order, and the latest stated deadline links back to the email that supplied it. Private SharePoint and OneDrive references open with your own Microsoft access. Add the downloaded guide with **Choose files**. Use **Disconnect Google sources** in Settings to remove connected findings and stop automatic Google access.
+Set your default in **Settings**. Use the mode selector in **More → Discovery details** to change the scope for the attached job. In the managed pilot, select **Full → Connect work account** during setup or in Discovery. Choose Gmail and Drive together or grant either service on its own. Check the email address Google returns and choose **Use this account**. Full reuses this connection for the same CAT Bridge account. When several threads match, select the assignment once for the attached job. Replies are read in order, and the latest stated deadline links back to the email that supplied it. Private SharePoint and OneDrive references open with your own Microsoft access. Add the downloaded guide with **Choose files**. Use **Disconnect Google sources** in Settings to remove connected findings and stop automatic Google access.
 
 **Choose files** or **Choose folder** reads text, Markdown, CSV, TSV, Office Word and Excel, ODT, TMX, TBX, and XLIFF references. Assignment emails saved as .eml include the message, reply address, links and supported attachments. Add one with **Choose files** even when Google sources are unavailable. Email imports, PDFs with selectable text and public HTTPS links use the connected CAT Bridge service. Add a Drive link with Drive connected to open a shared file or folder. Full follows relevant public pages from the links it finds for the job. Source cards show what was found, and the attention list identifies material that needs a different link or access. References are held for the attached job.
 
