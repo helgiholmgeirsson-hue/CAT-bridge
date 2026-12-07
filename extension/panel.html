@@ -155,13 +155,13 @@
   <label for="token">Pairing token from the backend terminal</label>
   <input id="token" type="password" autocomplete="off" placeholder="Paste token">
   <div class="toolbar"><button id="connect">Connect</button><span class="sub" id="backendState">Not connected</span></div>
-  <h2>OpenAI</h2>
-  <label for="apiKey">OpenAI API key</label>
+  <h2>AI provider</h2>
+  <label for="apiKey">OpenAI or Anthropic API key</label>
   <input id="apiKey" type="password" autocomplete="off" placeholder="Full secret key">
-  <p class="sub">The test sends one sample request to OpenAI. The local backend keeps the key in memory for this session. <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI API keys</a></p>
+  <p class="sub">An Anthropic key (sk-ant-…) uses Claude; an OpenAI key uses OpenAI. The test sends one sample request to that provider. The local backend keeps the key in memory for this session. Create keys under <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI API keys</a> or API Keys in the Claude Console.</p>
   <div class="toolbar"><button id="configureAI" class="primary">Test and use key</button><button id="testAI">Test configured key</button><span id="aiState" class="sub" role="status"></span></div>
   <label for="mode">Demo editor provider</label>
-  <select id="mode"><option value="mock">Offline synthetic demo</option><option value="api">OpenAI API (separate billing)</option></select>
+  <select id="mode"><option value="mock">Offline synthetic demo</option><option value="api">AI provider API (separate billing)</option></select>
   </section>
   <div class="toolbar"><span id="aiTermsState" class="sub"></span><button id="revokeAiTerms" hidden>Revoke AI permission</button></div>
   <label class="check"><input type="checkbox" id="includeCat"> Include mapped CAT pane text in API requests</label>
@@ -169,7 +169,7 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.9.1</p>
+  <p class="sub">Version 0.9.2</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">

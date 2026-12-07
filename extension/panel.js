@@ -4,8 +4,8 @@ const backend='http://127.0.0.1:8765';
 const account=globalThis.CATAccount;
 const managed=Boolean(account.config);
 const aiTermsKey='catbridge.openaiTermsVersion';
-const aiTermsVersion='3';
-const aiTermsText='CAT Bridge sends relevant job text, references, QA findings and chat to OpenAI. You must have permission to use AI with the job materials you include. Full Discovery can look up public names and terms on the web. You can revoke this acceptance in Settings.';
+const aiTermsVersion='4';
+const aiTermsText='CAT Bridge sends relevant job text, references, QA findings and chat to the AI provider configured for it (OpenAI or Anthropic). You must have permission to use AI with the job materials you include. Full Discovery can look up public names and terms on the web. You can revoke this acceptance in Settings.';
 const workingModes={each:'One at a time',batch:'Semi-automatic',automatic:'Fully automatic'};
 const defaultWorkKey='catbridge.defaultWorkingMode';
 let workChosen=false, reviewRun=null;
@@ -39,7 +39,7 @@ const previewTasks=new Map([
   }],
 ]);
 const demoPreview={label: 'Preview demo edits', instruction: 'Process remaining demo segments.'};
-const liveDemoPreview={label: 'Preview demo with OpenAI', instruction: 'Post-edit the provided synthetic practice segments and propose justified corrections.'};
+const liveDemoPreview={label: 'Preview demo with AI', instruction: 'Post-edit the provided synthetic practice segments and propose justified corrections.'};
 const defaultMap=Object.fromEntries(C.fields.map(k=>[k,'']));$('mapping').value=JSON.stringify(defaultMap,null,2);
 const text=(el,v)=>el.textContent=String(v??'');
 function node(tag,v,cls){const e=document.createElement(tag);if(v!==undefined)text(e,v);if(cls)e.className=cls;return e;}
@@ -683,7 +683,9 @@ async function runDiscovery() {
     try {
       const progress = await rpc('discoveryProgress');
       if (!running || tab !== attached || progress?.phase !== 'matches') return;
-      text($('discoveryStatus'), `Checking CAT matches · ${progress.visited} of ${progress.read} segments visited`);
+      text($('discoveryStatus'), progress.method === 'state'
+        ? `Looking up TM and termbase · ${progress.visited} of ${progress.read} segments`
+        : `Checking CAT matches · ${progress.visited} of ${progress.read} segments visited`);
       $('discoveryProgress').max = progress.read;
       $('discoveryProgress').value = progress.visited;
     } catch { /* The main request reports connection failures. */ }
@@ -869,26 +871,30 @@ async function connectBackend() {
   }
 }
 
+function providerName(model) {
+  return /^claude/i.test(model||'') ? 'Claude' : 'OpenAI';
+}
+
 async function probeOpenAI(path,data={}) {
   const state=$('aiState');
   const tokenField=$('token');
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),30000);
+  const timer=setTimeout(()=>controller.abort(),60000);
   tokenField.disabled=true;
   text(state,'Testing…');
-  event('Testing OpenAI with sample text…');
+  event('Testing the AI provider with sample text…');
   try {
     const result=await request(path,data,controller.signal);
     if (result?.ok!==true || (path==='/configure-ai' && result.apiConfigured!==true)) {
-      throw Error('The OpenAI test did not return a confirmation.');
+      throw Error('The AI provider test did not return a confirmation.');
     }
     text(state,'AI ready · '+result.model);
-    event('OpenAI answered the synthetic test prompt.');
+    event(providerName(result.model)+' answered the synthetic test prompt.');
     return result;
   } catch (error) {
     if (error.code==='pairing_token_mismatch') forgetBackend();
     text(state,'AI test failed');
-    if (controller.signal.aborted) throw Error('The OpenAI test timed out.');
+    if (controller.signal.aborted) throw Error('The AI provider test timed out.');
     throw error;
   } finally {
     clearTimeout(timer);
@@ -898,7 +904,7 @@ async function probeOpenAI(path,data={}) {
 
 async function configureAI(field) {
   const apiKey=field.value.trim();
-  if (!apiKey) throw Error('Paste your OpenAI API secret key.');
+  if (!apiKey) throw Error('Paste your OpenAI or Anthropic API secret key.');
   field.value='';
   if (!backendConnection) await connectBackend();
   const result=await probeOpenAI('/configure-ai',{apiKey});
@@ -908,7 +914,7 @@ async function configureAI(field) {
 
 async function testAI() {
   if (!backendConnection) await connectBackend();
-  if (!backendConnection.apiConfigured) throw Error('Enter your OpenAI API key and choose Test and use key.');
+  if (!backendConnection.apiConfigured) throw Error('Enter your OpenAI or Anthropic API key and choose Test and use key.');
   await probeOpenAI('/test-ai');
 }
 
@@ -1741,9 +1747,9 @@ function askForPairing(plan,reason) {
 
 function askForApiKey(plan,reason) {
   setQuestion({
-    title:'What is your OpenAI API key?',
-    detail:reason||'Paste the full secret key shown when you created it. This tests the key with a sample request to OpenAI.',
-    inputLabel:'OpenAI API key',
+    title:'What is your AI provider key?',
+    detail:reason||'Paste the full OpenAI or Anthropic secret key shown when you created it. This tests the key with a sample request to that provider.',
+    inputLabel:'OpenAI or Anthropic API key',
     actions:[{label:'Test and use key',primary:true,run:async()=>{
       try { await configureAI($('questionInput')); }
       catch (error) {

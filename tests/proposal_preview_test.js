@@ -212,8 +212,8 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
     'Distinguish a stale pairing token from an API issue');
   byId('questionInput').value = 'TestPairingToken';
   choose('Connect');
-  await expect(() => asking('What is your OpenAI API key?') && byId('backendState').textContent === 'Connected · AI key unset',
-    'Ask for the OpenAI key separately after pairing');
+  await expect(() => asking('What is your AI provider key?') && byId('backendState').textContent === 'Connected · AI key unset',
+    'Ask for the AI provider key separately after pairing');
   byId('questionInput').value = 'sk-test-fixture-key';
   choose('Test and use key');
   await expect(() => asking('Accept AI processing terms') && chatRequests.length === 0,

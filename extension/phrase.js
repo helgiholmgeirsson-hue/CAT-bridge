@@ -511,6 +511,72 @@
       }
     }
 
+    // Read-only lookups through the Phrase state bridge (phrase-state.js in the page's MAIN world).
+    // They use Phrase's own TM and termbase requests, so no row is selected and no source cell is clicked.
+    const stateBridgeReady = () => doc.documentElement?.dataset.catBridgeState === 'ready';
+
+    function stateRequest(method, args, timeout) {
+      const view = doc.defaultView;
+      return new Promise((resolve, reject) => {
+        const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(36)).join('-');
+        const timer = setTimeout(() => {
+          view.removeEventListener('message', receive);
+          reject(Error('The Phrase state bridge did not answer.'));
+        }, timeout);
+        function receive(event) {
+          const data = event.data;
+          if (event.source !== view || !data || data.catBridgeState !== 'response' || data.id !== id) return;
+          clearTimeout(timer);
+          view.removeEventListener('message', receive);
+          if (data.ok) resolve(data.value);
+          else reject(Error(data.error || 'The Phrase state bridge failed.'));
+        }
+        view.addEventListener('message', receive);
+        // The message stays in this window; an opaque origin (a local test document) cannot be named.
+        view.postMessage({catBridgeState: 'request', id, method, args}, view.location.origin === 'null' ? '*' : view.location.origin);
+      });
+    }
+
+    const comparableText = value => String(value || '').replace(/[\s\u00a0\u202f]+/g, ' ').trim();
+
+    function stateMatches(entry) {
+      const terms = (entry.tb || []).flatMap(term => (term.targets || []).filter(target => target.text).map(target => {
+        const status = target.forbidden ? 'TB forbidden' : target.preferred ? 'TB preferred' : 'TB';
+        return {type: 'TB', score: (target.note ? status + ' · ' + target.note : status).slice(0, 80),
+          source: String(term.source || '').slice(0, 1000), target: String(target.text).slice(0, 1000)};
+      }));
+      const memory = (entry.tm || []).filter(match => match.target).sort((a, b) => b.score - a.score).slice(0, 5)
+        .map(match => ({type: 'TM', score: String(Math.round(match.score * 100)),
+          source: String(match.source || '').slice(0, 1000), target: String(match.target).slice(0, 1000)}));
+      return [...terms, ...memory];
+    }
+
+    // Returns null when the bridge is unavailable or its segments do not match the rows read from
+    // the editor; Discovery then falls back to selecting each row.
+    async function discoverFromState(rows, progress) {
+      if (!stateBridgeReady()) return null;
+      const health = await stateRequest('health', null, 3000).catch(() => null);
+      if (health?.ok !== true) return null;
+      const records = [];
+      progress.phase = 'matches';
+      progress.method = 'state';
+      for (let start = 0; start < rows.length; start += 20) {
+        if (cancelled) return {records, stopped: true};
+        const chunk = rows.slice(start, start + 20);
+        const answer = await stateRequest('lookups', {displays: chunk.map(row => Number(row.id))}, 90000).catch(() => null);
+        const found = new Map((answer?.segments || []).map(entry => [String(entry.display), entry]));
+        for (const row of chunk) {
+          const entry = found.get(row.id);
+          if (!entry || entry.error || comparableText(entry.plainSource) !== comparableText(row.source)) return null;
+          records.push({id: row.id, source: row.source, checked: true,
+            note: (entry.notes || []).join('\n').slice(0, 1800), matches: stateMatches(entry)});
+          progress.visited++;
+          progress.checked++;
+        }
+      }
+      return {records, stopped: false};
+    }
+
     async function discover(visitSegments = true) {
       const view = currentView(doc);
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
@@ -545,6 +611,17 @@
         progress.read = base.segments.length;
         if (cancelled) return finish(base, 'Discovery stopped.');
         if (!base.segments.length) return finish(base, base.reason || (view.total ? 'Clear Phrase filters to include the job’s segments.' : ''));
+        const fromState = await discoverFromState(base.segments, progress).catch(() => null);
+        if (fromState) {
+          records.push(...fromState.records);
+          if (fromState.stopped) return finish(base, 'Discovery stopped.');
+          return finish(base, base.reason
+            || (view.total === null ? 'Phrase did not report the job’s total segment count.' : '')
+            || (view.total !== progress.read ? 'The current editor view covers part of the job. Clear Phrase filters to scan the entire job.' : ''));
+        }
+        progress.visited = 0;
+        progress.checked = 0;
+        progress.method = 'editor';
         if (!visitSegments) {
           const selected = base.segments.find(row => row.id === previousId);
           const panel = catPanel();

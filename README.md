@@ -1,4 +1,4 @@
-# CAT Bridge 0.9.1
+# CAT Bridge 0.9.2
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -30,7 +30,7 @@ Set your default in **Settings**. Use the mode selector in **More → Discovery 
 
 **Choose files** or **Choose folder** reads text, Markdown, CSV, TSV, Office Word and Excel, ODT, TMX, TBX, and XLIFF references. Assignment emails saved as .eml include the message, reply address, links and supported attachments. Add one with **Choose files** even when Google sources are unavailable. Email imports, PDFs with selectable text and public HTTPS links use the connected CAT Bridge service. Add a Drive link with Drive connected to open a shared file or folder. Full follows relevant public pages from the links it finds for the job. Source cards show what was found, and the attention list identifies material that needs a different link or access. References are held for the attached job.
 
-Keep the Phrase tab visible while CAT Bridge operates the editor. By default Discovery opens each segment to collect the project’s TM and termbase matches. Phrase may request machine translation for the selected segment and nearby segments. To avoid additional segment selection, turn off **Editor match lookups** during setup or in Settings. The scan still reads the rows and reports the match coverage it verified. Gmail and Drive searches run separately from editor navigation. Clear Phrase filters to include the entire available job. Expand **Inspect a segment’s references** to look up editor evidence. **Stop** cancels the scan or reference search and keeps completed findings. Use **Draft a query** or **Draft a deadline request** to prepare an editable message when Full finds a reply address. **Open in email app** opens the edited message in your mail app for sending. **Copy draft** copies it as plain text.
+Keep the Phrase tab visible while CAT Bridge operates the editor. Discovery reads the project’s TM matches, termbase entries and context notes through the Phrase editor’s own lookups, without selecting segments, so Phrase does not request machine translation along the way. If that lookup is unavailable or does not match the rows on screen, Discovery falls back to opening each segment, and Phrase may then request machine translation for the selected segment and nearby segments. To avoid that fallback’s segment selection, turn off **Editor match lookups** during setup or in Settings. The scan still reads the rows and reports the match coverage it verified. Gmail and Drive searches run separately from editor navigation. Clear Phrase filters to include the entire available job. Expand **Inspect a segment’s references** to look up editor evidence. **Stop** cancels the scan or reference search and keeps completed findings. Use **Draft a query** or **Draft a deadline request** to prepare an editable message when Full finds a reply address. **Open in email app** opens the edited message in your mail app for sending. **Copy draft** copies it as plain text.
 
 ## Review and QA
 
@@ -56,7 +56,7 @@ Chat can reveal a named segment, run native Phrase QA, or open the confirmation 
 
 Unzip the local test bundle into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
 
-Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Settings** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Settings for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
+Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Settings** using its current token. Use **Test and use key** in Settings for live AI: an Anthropic key (`sk-ant-…`) selects Claude, an OpenAI key selects OpenAI. The service environment can supply `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` instead. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
 
 ## Managed deployment
 
@@ -64,8 +64,12 @@ Managed builds use an HTTPS CAT Bridge service and an Auth0 native application w
 
 | Service environment variable | Value |
 | --- | --- |
-| `OPENAI_API_KEY` | Operator-owned API secret, entered on the service only |
+| `OPENAI_API_KEY` | Operator-owned OpenAI API secret, entered on the service only |
 | `CATBRIDGE_MODEL` | Responses API model for the operator’s OpenAI project. Defaults to `gpt-6.2-astra` at medium reasoning effort. |
+| `ANTHROPIC_API_KEY` | Operator-owned Anthropic API secret for the Claude provider |
+| `CATBRIDGE_PROVIDER` | `openai` or `anthropic` when both keys are present. With only `ANTHROPIC_API_KEY`, Claude is used. |
+| `CATBRIDGE_CLAUDE_MODEL` | Claude model. Defaults to `claude-opus-5-5`. |
+| `CATBRIDGE_CLAUDE_EFFORT` | Claude effort: `low`, `medium`, `high`, `xhigh` or `max`. Defaults to `high`. |
 | `CATBRIDGE_OIDC_ISSUER` | Auth0 issuer with trailing slash |
 | `CATBRIDGE_OIDC_AUDIENCE` | Registered API identifier |
 | `CATBRIDGE_OIDC_CLIENT_ID` | Native application’s public client ID |

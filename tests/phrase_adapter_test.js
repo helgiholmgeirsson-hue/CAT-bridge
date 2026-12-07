@@ -271,7 +271,43 @@ async function testPhraseDiscovery() {
   setTimeout(() => readOnly.stop(), 120);
   const stopped = await pending;
   if (stopped.complete || stopped.reason !== 'Discovery stopped.') throw Error('Stop must cancel in-flight match collection.');
-  return 'Phrase Discovery passed: read-only selection, delayed matches, stale results, scope and cancellation.';
+
+  // With the state bridge, TM, termbase and notes come from Phrase's own state without selecting rows.
+  const bridged = mountPhraseFixture({count: 5, cat: true});
+  let disagree = false;
+  const answer = event => {
+    const data = event.data;
+    if (event.source !== window || data?.catBridgeState !== 'request') return;
+    const reply = value => window.postMessage({catBridgeState: 'response', id: data.id, ok: true, value}, '*');
+    if (data.method === 'health') return reply({ok: true});
+    reply({segments: data.args.displays.map(display => ({
+      display, notes: display === 1 ? ['Client note.'] : [],
+      plainSource: disagree && display === 2 ? 'Another source' : bridged.rows[display - 1].source,
+      tm: display === 2 ? [{score: 0.8, source: 'Older source', target: 'Fuzzy from state'}, {score: 1.01, source: 'Same', target: 'TM from state'}] : [],
+      tb: display === 3 ? [{source: 'premium', targets: [{text: 'premium', forbidden: true, preferred: false, note: 'Do not use.'}]}] : [],
+    }))});
+  };
+  window.addEventListener('message', answer);
+  document.documentElement.dataset.catBridgeState = 'ready';
+  try {
+    const selections = bridged.catRequests;
+    const viaState = await CATPhrase.openDocument(document, url).discover();
+    const [note, memory, term] = viaState.records;
+    if (!viaState.complete || viaState.checked !== 5 || bridged.catRequests !== selections
+      || memory.matches[0]?.target !== 'TM from state' || memory.matches[0]?.score !== '101' || memory.matches[1]?.score !== '80'
+      || term.matches[0]?.type !== 'TB' || term.matches[0]?.score !== 'TB forbidden · Do not use.' || note.note !== 'Client note.') {
+      throw Error('Discovery must use the state bridge without selecting rows: ' + JSON.stringify(viaState));
+    }
+    disagree = true;
+    const fallback = await CATPhrase.openDocument(document, url).discover();
+    if (!fallback.complete || bridged.catRequests === selections) {
+      throw Error('A state bridge that disagrees with the editor rows must fall back to reading the CAT pane.');
+    }
+  } finally {
+    window.removeEventListener('message', answer);
+    delete document.documentElement.dataset.catBridgeState;
+  }
+  return 'Phrase Discovery passed: read-only selection, delayed matches, stale results, scope, cancellation and state-bridge lookups.';
 }
 
 function mountFixtureQA(scroller, editableWarning = false) {
