@@ -459,7 +459,12 @@ def cat_evidence(value, segment_ids):
             if match.get('caseSensitive') is True:
                 clean['caseSensitive'] = True
             cleaned.append(clean)
-        evidence.append({'id': row['id'], 'note': note, 'matches': cleaned})
+        item = {'id': row['id'], 'note': note, 'matches': cleaned}
+        if row.get('lookup') in ('checked', 'partial'):
+            item['lookup'] = row['lookup']
+        if row.get('truncated') is True:
+            item['truncated'] = True
+        evidence.append(item)
         seen.add(row['id'])
     return evidence
 

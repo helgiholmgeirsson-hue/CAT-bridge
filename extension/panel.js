@@ -40,7 +40,8 @@ const previewTasks=new Map([
 ]);
 const mixedPreview={label:'Preview suggestions',instruction:'Translate eligible empty targets and review filled targets. Preserve correct wording and approved content.'};
 let pendingDiscoveryPreview=null;
-let preparingTicket=null;
+let preparingTicket=null, refreshedDecisions=null;
+const decisionCache=new Map();
 function queueDiscoveryPreview() {
   if (!snap?.nativePhrase || basicOnly || referencePrompt || question || snap.unsaved>0 ||
       !currentDiscovery() || (managed && !workChosen) || !acceptedAiTerms() || !backendConnection || activeTool!=='chat') return;
@@ -120,9 +121,10 @@ function jobPreferenceKey(name) {
 function showReferenceGreeting() {
   const key=jobPreferenceKey('referenceGreeting');
   const scan=currentDiscovery();
-  if (!key || !scan || basicOnly || !sourcePanel.hasReferences() || activeTool!=='chat' ||
+  if (!key || !scan || basicOnly || activeTool!=='chat' ||
       question || proposals.length || localStorage.getItem(key)) return;
-  const message=sourcePanel.hasIssues() ? "I've read the available reference material. Some sources still need attention."
+  const message=!sourcePanel.hasReferences() ? "I'm ready to help with this job using the editor and its available matches."
+    : sourcePanel.hasIssues() ? "I've read the available reference material. Some sources still need attention."
     : !scan.complete ? "I've read the reference material. Discovery could only check part of the editor."
     : "I've read the reference material, now I'm all set and ready!";
   $('linguistIntro').hidden=false;
@@ -176,6 +178,8 @@ function invalidate() {
   discoveryTicket++;
   pendingDiscoveryPreview=null;
   preparingTicket=null;
+  refreshedDecisions=null;
+  decisionCache.clear();
   referencePrompt=false;
   savedProposalDrafts.clear();
   separateRepetitions.clear();
@@ -456,7 +460,7 @@ function renderTasks() {
   $('clearChat').disabled=busy || Boolean(question);
   $('previewTask').disabled=$('qaTask').disabled=busy;
   $('proposals').hidden=Boolean(question) || referencePrompt;
-  const choosing=Boolean(managed && task && snap?.nativePhrase && !basicOnly && !workChosen);
+  const choosing=Boolean(managed && !question && task && snap?.nativePhrase && !basicOnly && !workChosen);
   $('modeChoices').hidden=!choosing;
   $('editReviewMode').disabled=busy;
   $('modeChoices').querySelectorAll('button').forEach(control=>control.disabled=busy);
@@ -690,6 +694,8 @@ function renderDiscoverySegment() {
 async function runDiscovery() {
   const attached = tab;
   const ticket = ++discoveryTicket;
+  refreshedDecisions=currentDiscovery() && $('editReviewMode').value==='each' ? new Map(decisionCache) : null;
+  decisionCache.clear();
   for (const edit of proposals) if (edit.target!==edit.originalTarget) savedProposalDrafts.set(edit.id,{before:edit.before,target:edit.target});
   reviewRun=null;
   setQuestion(null);
@@ -747,6 +753,12 @@ function finishDiscoveryNavigation() {
   const key=jobPreferenceKey('skipReferencePrompt');
   referencePrompt=Boolean(key && !basicOnly && !sourcePanel.selectionCount().total && !localStorage.getItem(key));
   const scan=currentDiscovery();
+  if (snap?.unsaved>0) {
+    referencePrompt=false;
+    toggle('discovery');
+    event('Finish your active edit in Phrase, then refresh Discovery.');
+    return;
+  }
   const editor=scan?.complete ? "I've reviewed the editor." : scan?.read ? "I've reviewed the available segments." : "I couldn't read any editor segments.";
   text($('promptDetail'),editor+(sourcePanel.hasIssues() ? " I couldn't load additional reference material." : '')+
     ' Would you like to add any reference material before we continue?');
@@ -1215,7 +1227,9 @@ function propagationPlan(before,scope,target=before.target) {
       (snap.coverage!=='view' || snap.segments.length!==snap.jobTotal))
     throw Error('Show the whole job before confirming a Phrase repetition.');
   for (const row of peers) {
-    if (!(row.confirmed===true && row.target===target) && (!scope.has(row.id) || !C.phraseReviewable(row)) || row.readOnly!==false || row.source!==before.source ||
+    const alreadyAgrees=row.confirmed===true && row.target===target;
+    if ((!alreadyAgrees && (!scope.has(row.id) || !C.phraseReviewable(row))) ||
+        row.locked!==false || row.readOnly!==false || row.source!==before.source ||
         row.context!==before.context || JSON.stringify(row.notes)!==JSON.stringify(before.notes))
       throw Error('Phrase may also change segment '+row.id+'. Review the repetitions together, or apply as draft.');
   }
@@ -1814,6 +1828,7 @@ function discoveryEvidence(rows, records) {
     if (!record || record.source !== row.source) continue;
     const note = record.note.slice(0, 400);
     const matches = [];
+    let omitted=false;
     let remaining = perSegment - JSON.stringify({id: row.id, note, matches}).length - 4;
     // Keep terminology and intentional source-wording evidence ahead of lower-scoring TM matches.
     const ordered = ['TB', 'NT', 'TM'].flatMap(type => record.matches.filter(match => match.type === type));
@@ -1822,11 +1837,11 @@ function discoveryEvidence(rows, records) {
         ...(match.name && {name:match.name.slice(0,120)}), ...(match.note && {note:match.note.slice(0,300)}),
         ...(match.status && {status:match.status.slice(0,80)})};
       const size = JSON.stringify(excerpt).length + 1;
-      if (size > remaining) continue;
+      if (size > remaining) { omitted=true;continue; }
       matches.push(excerpt);
       remaining -= size;
     }
-    if (note || matches.length) evidence.push({id: row.id, note, matches});
+    evidence.push({id:row.id,note,matches,lookup:record.checked?'checked':'partial',...(omitted && {truncated:true})});
   }
   return evidence;
 }

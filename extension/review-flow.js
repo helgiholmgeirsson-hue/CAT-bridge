@@ -88,6 +88,12 @@ function showStage(run,status,detail='') {
   renderRunSummary();
 }
 
+function decisionKey(row,instruction) {
+  const record=currentDiscovery()?.records.find(r=>r.id===row.id);
+  return JSON.stringify([instruction,snap.workflow,snap.sourceLang,snap.targetLang,row,record,
+    sourcePanel.referenceText(),sourcePanel.referenceStatus(),sourcePanel.evidence([row])]);
+}
+
 async function startJobReview(message,rows,qa=null,existing=null) {
   const mode=snap.readOnly===false || rows.some(draftable) ? $('editReviewMode').value : 'each';
   const run=existing || newReview(mode);
@@ -95,6 +101,7 @@ async function startJobReview(message,rows,qa=null,existing=null) {
   if (!reviewCurrent(run)) return;
   setQuestion(null);
   clearProposals();
+  showProposals();
   run.stage=qa?'qa':'review';
   run.baseline=qa;
   run.pending=[...rows];
@@ -102,8 +109,28 @@ async function startJobReview(message,rows,qa=null,existing=null) {
   run.instruction=message;
   run.candidates=[];
   if (!qa) run.total=rows.length;
+  if (!qa && run.mode==='each' && refreshedDecisions) {
+    run.pending=rows.filter(row=>{
+      const entry=refreshedDecisions.get(row.id);
+      if (!entry || entry.key!==decisionKey(row,message)) return true;
+      if (entry.edit) run.candidates.push({...entry.edit,before:row});
+      else run.ready.set(row.id,row);
+      run.reviewed++;
+      decisionCache.set(row.id,entry);
+      return false;
+    });
+  }
+  refreshedDecisions=null;
   viewAllProposals=false;
   if (!rows.length) return qa?finishHandoff(run,qa.baseline):afterReview(run);
+  if (!run.pending.length) {
+    if (!run.candidates.length) return afterReview(run);
+    proposals=run.candidates;
+    run.candidates=[];
+    showStage(run,'Review each target');
+    showProposals();
+    return;
+  }
   return requestReviewBatch(run,message);
 }
 
@@ -141,6 +168,7 @@ function readReviewedBatch(plan,response) {
       decision?.decision === 'edit' && proposal?.target === row.target;
     if (noChange && row.target.trim() && !plan.qaReview) {
       run.ready.set(row.id,row);
+      if (run.mode==='each') decisionCache.set(row.id,{key:decisionKey(row,run.instruction)});
       continue;
     }
     if (decision?.decision!=='edit' || !proposal || typeof proposal.reason!=='string') {
@@ -158,6 +186,7 @@ function readReviewedBatch(plan,response) {
     const issue=proposalIssue(edit,true);
     if (issue) {run.held.set(row.id,issue);continue;}
     run.candidates.push(edit);
+    if (!plan.qaReview && run.mode==='each') decisionCache.set(row.id,{key:decisionKey(row,run.instruction),edit});
   }
 }
 
@@ -257,7 +286,7 @@ async function afterReview(run) {
     const open=run.held.size || snap.segments.some(row=>row.confirmed!==true);
     if (!run.written && !run.held.size) {
       run.stage='awaitingQA';
-      showStage(run,'No changes needed',run.total ? 'The reviewed targets can stay as they are.' : 'No unconfirmed, unlocked targets in this view.');
+      showStage(run,run.total?'No changes needed':'No targets to review',run.total ? 'The reviewed targets can stay as they are.' : 'No unconfirmed, unlocked targets in this view.');
       return;
     }
     showStage(run,open?'Needs review':'Segment review finished',
@@ -437,3 +466,28 @@ setInterval(async()=>{
   } catch { /* The next visible editor snapshot can refresh the handoff. */ }
   finally { checkingHandoff=false; }
 },5000);
+
+let checkingSuggestions=false;
+async function checkOpenSuggestions() {
+  const owner=tab, run=reviewRun;
+  if (checkingSuggestions || busy || !run || !proposals.some(p=>p.before?.nativeId) || !reviewCurrent(run)) return;
+  checkingSuggestions=true;
+  try {
+    const view=await rpc('snapshot');
+    if (busy || tab!==owner || !reviewCurrent(run) || view.unsaved>0) return;
+    const visible=new Map(view.segments.map(row=>[row.id,row]));
+    const obsolete=proposals.filter(edit=>visible.has(edit.id) && !C.same(edit.before,visible.get(edit.id)));
+    if (!obsolete.length) return;
+    const ids=new Set(obsolete.map(edit=>edit.id));
+    proposals=proposals.filter(edit=>!ids.has(edit.id));
+    for (const id of ids) {
+      run.held.set(id,'Edited in Phrase. Refresh Discovery to review the saved target.');
+      decisionCache.delete(id);run.ready.delete(id);selectedProposals.delete(id);
+    }
+    snap.segments=snap.segments.map(row=>visible.get(row.id)||row);
+    showProposals();renderRunSummary();
+    event('A target was edited in Phrase. Refresh Discovery to review the saved text.');
+  } catch { /* Transient tab changes are handled by attachment and the next snapshot. */ }
+  finally { checkingSuggestions=false; }
+}
+setInterval(checkOpenSuggestions,5000);

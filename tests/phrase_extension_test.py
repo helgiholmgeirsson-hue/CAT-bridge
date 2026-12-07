@@ -33,6 +33,17 @@ def fixture_model(messages, tools):
     request = json.loads(messages[1]['content'])
     context = request['data']
     assert 'CAT Bridge startup brief' in system
+    if context['workflow']=='Translation':
+        assert context['jobContext']['status']=='New'
+        assert context['jobContext']['discovery']['editorScan']=={'read':3,'checked':3,'complete':True}
+        desired={'1':'Se størrelsesguiden','2':'Gratis returnering inden for 30 dage.'}
+        changes=[]
+        for row in context['segments']:
+            if row['id'] not in desired or row['target']==desired[row['id']]:
+                continue
+            changes.append({'id':row['id'],'target':desired[row['id']],'reason':'Fills the missing target.' if row['id']=='1' else 'The source specifies 30 days.',
+                'evidence':[{'kind':'source','excerpt':row['source']}]})
+        return {'answer':'','proposals':changes}
     assert context['workflow'] == 'MTPE'
     assert context['targetLang'] == 'da-dk'
     assert context['jobContext']['editor'] == 'Phrase'
@@ -98,8 +109,9 @@ def fixture_openai(request, timeout):
         raise
     if value.get('type') != 'function_call':
         submitted=json.loads(body['input'][1]['content'])['data']['segments']
+        context_is_translation=json.loads(body['input'][1]['content'])['data'].get('workflow')=='Translation'
         edits={p['id'] for p in value.get('proposals', [])}
-        value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'open',
+        value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'keep' if context_is_translation else 'open',
                            'reason':'Verified fixture correction.' if row['id'] in edits else 'Requires a translator decision.'}
                           for row in submitted]
         value = {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(value)}]}
@@ -443,6 +455,42 @@ def run_in_chromium(token):
             expect(panel.locator('#listedJobs')).to_contain_text('Reviewed in CAT Bridge')
             expect(listing.locator('#jobPart-Job99 .jobStatus')).to_have_text('Accepted')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
+            new_job='https://cloud.memsource.com/web/job/NewTrial/translate'
+            new_frame=EDITOR_URL.replace('Job99','NewTrial')
+            frame_script=chr(10).join((ROOT/'tests'/name).read_text() for name in ('phrase_adapter_test.js','phrase_state_fixture.js'))
+            frame_html='<body><script>'+frame_script+"""
+              const fixture=mountPhraseFixture({count:3,cat:true});
+              Object.assign(fixture.rows[0],{source:'View the size guide',target:''});
+              Object.assign(fixture.rows[1],{source:'Free returns within 30 days.',target:'Gratis returnering inden for 14 dage.'});
+              Object.assign(fixture.rows[2],{source:'Read more',target:'Læs mere'});
+              fixture.populate();document.title='Nordlys-en-da_dk-T.mxliff - CAT web editor';
+              document.querySelector('.wf-chip').textContent='';
+              document.querySelector('#job-status-button').textContent='New';
+              const phraseState=installPhraseStateFixture(fixture,{steps:0,status:'NEW',legacy:false});
+              mountFixtureQA(fixture.scroller,true);
+            </script>"""
+            context.route(new_frame,lambda route:route.fulfill(content_type='text/html',body=frame_html))
+            context.route(new_job,lambda route:route.fulfill(content_type='text/html',body='<iframe src="'+new_frame+'"></iframe>'))
+            trial=context.new_page()
+            trial.goto(new_job)
+            displayed_job=trial
+            panel_click(panel.locator('#attach'))
+            expect(panel.locator('#referencePrompt')).to_be_visible(timeout=12000)
+            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#proposalTarget1')).to_have_value('Se størrelsesguiden',timeout=15000)
+            expect(panel.locator('#proposalView')).to_be_visible()
+            expect(panel.locator('#proposalTarget3')).to_have_count(0)
+            assert trial.frames[1].evaluate('phraseState.counters.opened')==0
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#proposalTarget2')).to_have_value('Gratis returnering inden for 30 dage.',timeout=12000)
+            assert trial.frames[1].evaluate('fixture.rows[0].confirmed') is True
+            trial.frames[1].evaluate("fixture.rows[1].target='Gratis returnering inden for 30 dage.';fixture.populate()")
+            panel_click(panel.locator('#refreshDiscovery'))
+            expect(panel.locator('#proposalTarget2')).to_have_count(0)
+            expect(panel.locator('#questionTitle')).to_contain_text('need no edits',timeout=12000)
+            assert trial.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
+            print('Writable New job prepared two justified targets automatically, kept the third, confirmed the first and respected a saved manual edit.')
+
         finally:
             context.close()
 

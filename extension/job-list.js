@@ -14,15 +14,21 @@
     if (location.origin !== 'https://cloud.memsource.com' || !['/web/job2/list','/tms/job2/listManager'].includes(location.pathname.replace(/\/$/,''))) {
       throw Error('The Phrase job list is no longer open.');
     }
-    const table = document.querySelector('#job-list') || document.querySelector('table tr[id^="jobPart-"]')?.closest('table');
-    if (!table) throw Error('Waiting for the Phrase job table. Refresh the list when it is visible.');
+    const table = document.querySelector('#job-list') || document.querySelector('tr[id^="jobPart-"]')?.closest('table')
+      || document.querySelector('a[href*="/web/job/"][href*="/translate"]')?.closest('table,[role="table"],[role="grid"]');
+    if (!table) throw Error('Open the jobs table in Phrase, then refresh the list.');
     const jobs = [];
-    for (const row of table.querySelectorAll('tr[id^="jobPart-"]')) {
-      const id = /^jobPart-([A-Za-z0-9]+)$/.exec(row.id)?.[1];
-      const status = row.querySelector('.jlc--job-status, .jobStatus')?.textContent.trim();
-      const name = row.querySelector('.jlc--file-info a.twe, .jlc--file-info a')?.textContent.trim();
-      if (id && name && /^(Accepted|New|Assigned|In progress)$/i.test(status || '')) {
-        jobs.push({id, name, project: row.querySelector('.jlc--project')?.textContent.trim() || ''});
+    const seen=new Set();
+    for (const row of table.querySelectorAll('tr,[role="row"]')) {
+      const link=row.querySelector('a[href*="/web/job/"][href*="/translate"]');
+      const linked=link && new URL(link.href,location.href);
+      const id=/^jobPart-([A-Za-z0-9]+)$/.exec(row.id)?.[1] ||
+        (linked?.origin===location.origin && /^\/web\/job\/([A-Za-z0-9]+)\/translate\/?$/.exec(linked.pathname)?.[1]);
+      const status=row.querySelector('.jlc--job-status,.jobStatus,[data-column="status"]')?.textContent.trim();
+      const name=(row.querySelector('.jlc--file-info a.twe,.jlc--file-info a') || link)?.textContent.trim();
+      if (id && name && !seen.has(id) && (/^(Accepted|New|Assigned|In progress)$/i.test(status || '') || !status && linked)) {
+        seen.add(id);
+        jobs.push({id,name,project:row.querySelector('.jlc--project')?.textContent.trim() || ''});
       }
     }
     return jobs;
