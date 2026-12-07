@@ -21,7 +21,7 @@ const reviewedJobs=new Set(), savedProposalDrafts=new Map();
 const selectedProposals=new Set();
 const appliedTargets=new Map();
 let proposalIndex=0, viewAllProposals=false;
-let lastRevealedSuggestion=null;
+let lastRevealedSuggestion=null, suggestionNavigation=null;
 let applying=false, historyExpanded=false;
 const pageSize=50;
 const previewTasks=new Map([
@@ -199,8 +199,12 @@ async function guard(fn) {
   renderEntry();
   renderTasks();
   try {
+    if (suggestionNavigation) {
+      const owner=tab, version=revision;
+      await suggestionNavigation;
+      if (tab!==owner || revision!==version) return;
+    }
     await fn();
-    await revealCurrentSuggestion();
   } catch (error) {
     event(error.message||String(error));
   } finally {
@@ -208,6 +212,7 @@ async function guard(fn) {
     renderEntry();
     renderTasks();
     if (autoAttachPending) queueAutoAttach();
+    else revealCurrentSuggestion();
   }
 }
 function set(id,fn){$(id).onclick=()=>guard(fn);}
@@ -1318,20 +1323,21 @@ function renderProposal(edit,updateBatch) {
   return card;
 }
 
-async function revealCurrentSuggestion() {
+function revealCurrentSuggestion() {
   if (activeTool!=='chat' || !snap?.nativePhrase || viewAllProposals || question || referencePrompt || applying) return;
   const edit=proposals[proposalIndex];
   if (!edit || edit===lastRevealedSuggestion || edit.needsReferenceCheck || $('proposals').hidden) return;
   lastRevealedSuggestion=edit;
   const attached=tab;
-  try {
-    await rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true});
-  } catch (error) {
+  // Keep the card interactive. An immediate Apply waits for this read before writing.
+  const navigation=rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true}).catch(error=>{
     if (tab!==attached || proposals[proposalIndex]!==edit) return;
     const details=$('proposals').querySelector('.segment-context');
     if (details) details.open=true;
     event('Could not show segment '+edit.id+' in Phrase. '+error.message);
-  }
+  });
+  suggestionNavigation=navigation;
+  navigation.finally(()=>{ if (suggestionNavigation===navigation) suggestionNavigation=null; });
 }
 
 function renderProposalReason(edit) {
