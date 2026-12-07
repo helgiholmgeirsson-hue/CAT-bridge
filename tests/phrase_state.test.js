@@ -13,10 +13,13 @@ async function run() {
     {source:'Free returns within 30 days.',target:'Gratis returnering inden for 14 dage.'},
     {source:'Read more',target:'Læs mere'},
   ];
-  const fixture = {rows, select(){}, populate(){}, save(){}};
+  const elements=rows.map(()=>({}));
+  let selected=0;
+  const fixture = {rows, select(positions){selected=positions[0];}, populate(){}, save(){}};
   const page = vm.createContext({fixture, setTimeout: fn=>setTimeout(fn,0),
-    location:{pathname:'/twe/translation/job/Project:Job'},document:{body:{},querySelector(selector){
+    location:{pathname:'/twe/translation/job/Project:Job'},document:{body:{},querySelectorAll:()=>[elements[selected]],querySelector(selector){
       const index=Number(selector.match(/position-(\d+)/)[1]);
+      if (/^#segment-position-\d+$/.test(selector)) return elements[index];
       return {getAttribute:()=>null,click(){
         rows[index].confirmed=!rows[index].confirmed;
         if (rows[index].repeatTo!=null) Object.assign(rows[rows[index].repeatTo],{target:rows[index].target,confirmed:rows[index].confirmed});

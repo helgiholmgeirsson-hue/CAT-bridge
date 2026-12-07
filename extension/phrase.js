@@ -622,9 +622,11 @@
     async function nativeWrite(method,before,args) {
       if (writing || discovering || scanning || handlingQA) throw Error('Another Phrase action is still running.');
       writing=true;
+      cancelled=false;
       try {
         const row=await readNativeRow(before.id,before.position);
         if (!Core.same(before,row) || row.readOnly!==false || row.locked!==false) throw Error('The Phrase segment changed or is read-only. Refresh Discovery.');
+        if (cancelled) throw Error('Stopped before the Phrase action.');
         await nativeCommand(method,{before,...args});
         return await readNativeRow(before.id,before.position);
       } finally { writing=false; }

@@ -372,10 +372,29 @@ async function phraseStateCommand(method, args, expectedJob) {
     await goTo(display);
     checked();
     verifyRepetitions();
-    const row = document.querySelector('#segment-position-' + s.model.position + ' .twe_confirm_icon button');
+    const selector='#segment-position-'+s.model.position;
+    const exclusive=()=>{
+      const rows=document.querySelectorAll('#twe_translation_table .twe_segment.twe_selected');
+      return rows.length===1 && rows[0]===document.querySelector(selector);
+    };
+    if (!exclusive()) {
+      document.querySelector(selector+' .twe_position')?.click();
+      const until=Date.now()+1500;
+      while (!exclusive() && Date.now()<until) await sleep(50);
+    }
+    if (!exclusive()) throw Error('Phrase did not select only the requested segment.');
+    checked();
+    verifyRepetitions();
+    const row=document.querySelector(selector+' .twe_confirm_icon button');
     if (!row || row.disabled || row.getAttribute('aria-disabled')==='true')
       throw new PhraseAdapterError('NO_ROW','Phrase has no active confirmation control for this segment.');
-    row.click();
+    if (confirmed) row.click();
+    else {
+      const mac=/mac/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+      document.querySelector(selector+' .twe_position').dispatchEvent(new KeyboardEvent('keydown',{
+        key:'Enter',code:'Enter',keyCode:13,which:13,ctrlKey:!mac,metaKey:mac,shiftKey:true,bubbles:true,cancelable:true,composed:true,
+      }));
+    }
     const t0 = Date.now();
     while (Date.now() - t0 < 20000 && safe(() => s.is_confirmed(), null) !== confirmed) await sleep(100);
     await sleep(800);
