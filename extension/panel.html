@@ -36,8 +36,9 @@
   <ol id="stageTrack" aria-label="Job progress" hidden><li>Discovery</li><li>Review</li><li>QA</li></ol>
   <div class="work-actions">
     <button id="jobReferences" aria-controls="jobSources" hidden>References</button>
-    <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary><button id="refreshDiscovery" hidden>Refresh Discovery</button>
+    <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary>
       <div class="tools-menu">
+        <button id="refreshDiscovery" hidden>Refresh Discovery</button>
         <button id="backToJobs" hidden>Back to jobs</button>
         <button class="nav" data-tab="discovery" aria-controls="discovery">Discovery details</button>
         <button class="nav" data-tab="segments" aria-controls="segments">All segments</button>
@@ -199,7 +200,6 @@
         <p id="editReviewHint" class="sub" hidden>Uses selected segments or the current Phrase view.</p>
       </details>
     </section>
-    <section id="runSummary" class="segcard" aria-live="polite" hidden></section>
     <section id="question" class="segcard" aria-labelledby="questionTitle" hidden>
       <h2 id="questionTitle" tabindex="-1"></h2>
       <p id="questionDetail" class="sub"></p>
@@ -208,6 +208,7 @@
       <div id="questionChoices" class="toolbar"></div>
     </section>
     <div id="proposals"></div>
+    <section id="runSummary" class="segcard" aria-live="polite" hidden></section>
   </div>
   <div id="composer" class="composer">
     <div id="linguistIntro" class="linguist-note" hidden>
