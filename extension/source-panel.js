@@ -326,7 +326,7 @@
 
     async function acceptFiles(items) {
       if (!items.length) return;
-      let importedEmail = false;
+      let foundLinks = false;
       const owner = current()?.attachment;
       await operation(async (_job, signal, live, update) => {
         issues = [];
@@ -341,18 +341,19 @@
           try {
             if (/\.eml$/i.test(file.name)) {
               await addEmail(file, signal, live);
-              importedEmail = true;
+              foundLinks = true;
             } else {
               const source = await readFile(file, signal);
               live();
               add({...source, title:title.slice(-180)});
+              if (source.links?.length) foundLinks = true;
             }
           } catch (error) { live(); issues.push(title.slice(-120) + ' · ' + error.message); }
         }
         if (skipped) issues.push(skipped + (skipped === 1 ? ' file uses' : ' files use') + ' an unsupported format.');
         if (!supported && !skipped && !issues.length) issues.push('The selected folder is empty.');
       });
-      if (mode === 'full' && importedEmail && current()?.attachment === owner && searchState === 'finished') await full();
+      if (mode === 'full' && foundLinks && current()?.attachment === owner && searchState === 'finished') await full();
     }
 
     function automaticLink(value) {
@@ -400,7 +401,6 @@
       seeds.add(url.href);
       $('referenceLink').value = '';
       if (mode === 'basic') mode = 'enhanced';
-      if (mode === 'full') return full();
       await operation(async (job, signal, live, update) => {
         issues = [];
         update('Reading the reference link…');

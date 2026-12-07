@@ -80,7 +80,9 @@ function mockProposalWorkflow() {
         prompt:'Which tone should I use?', choices:['Neutral','Informal'],
       }}),
     };
-    if (chatRequests.length !== 3 || request.message !== 'Neutral') throw Error('Unexpected follow-up');
+    const initial = chatRequests.length === 3 && request.message === 'Neutral';
+    const recheck = chatRequests.length === 4 && request.references === 'Use the terminology guide.';
+    if (!initial && !recheck) throw Error('Unexpected follow-up');
     return {
       ok: true, json: async () => ({answer: 'Four wording corrections.', reviews:rows.map(row=>({id:row.id,decision:'edit',reason:'Adjust wording.'})),proposals: rows.map(row => ({
         id: row.id, target: 'Proposed ' + row.position, reason: 'Reason for segment ' + row.id,
@@ -247,6 +249,21 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   firstTarget().dispatchEvent(new Event('input',{bubbles:true}));
   await expect(() => !why.querySelector('.original-suggestion').hidden
     && why.querySelector('.original-suggestion').textContent.includes('Proposed 0'), 'Keep the reason tied to the original AI suggestion');
+  byId('jobReferences').click();
+  byId('continueReview').click();
+  if (firstTarget().value!==typed) throw Error('Opening references must preserve the translator’s draft.');
+  byId('jobReferences').click();
+  byId('references').value='Use the terminology guide.';
+  byId('references').dispatchEvent(new Event('input',{bubbles:true}));
+  byId('continueReview').click();
+  const recheck=[...cards()[0].querySelectorAll('button')].find(control=>control.textContent==='Recheck with references');
+  if (!recheck || byId('applySuggestion') || !cards()[0].textContent.includes(typed)) throw Error('Recheck changed evidence before allowing a write');
+  recheck.click();
+  await expect(()=>chatRequests.length===4 && !!byId('applySuggestion'),'Recheck the original four-row scope');
+  const useDraft=[...cards()[0].querySelectorAll('button')].find(control=>control.textContent==='Use my earlier draft');
+  if (!useDraft) throw Error('Preserve the editable draft through rechecking');
+  useDraft.click();
+  await expect(()=>firstTarget().value===typed,'Restore the exact translator draft');
   byId('skipSuggestion').click();
   await expect(() => cards().length===1 && firstTarget().value==='Proposed 1' && attempted.length===0,
     'Skip without losing or applying the edited suggestion');
@@ -273,7 +290,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
 
   byId('message').value='Could you run Phrase QA please?';
   byId('send').click();
-  await expect(() => chatRequests.length === 4 && cards().length===1 && firstTarget().value==='QA correction'
+  await expect(() => chatRequests.length === 5 && cards().length===1 && firstTarget().value==='QA correction'
     && attempted.join(',') === '2,1,3,4' && editorCalls.includes('runQA') && byId('qa').hidden
     && !byId('issues').childElementCount, 'Run Phrase QA and prepare fixes with no duplicate list');
   Array.from(cards()[0].querySelectorAll('button')).find(button=>button.textContent==='Show in Phrase').click();

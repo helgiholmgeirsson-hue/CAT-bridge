@@ -97,6 +97,7 @@ async function startJobReview(message,rows,qa=null,existing=null) {
   run.stage=qa?'qa':'review';
   run.baseline=qa;
   run.pending=[...rows];
+  run.scopeIds=new Set(rows.map(row=>row.id));
   run.instruction=message;
   run.candidates=[];
   if (!qa) run.total=rows.length;

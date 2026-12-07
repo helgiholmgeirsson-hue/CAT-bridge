@@ -76,6 +76,11 @@ function updateWorkSurface() {
   });
   const external=Boolean(snap?.nativePhrase && !(managed && (basicOnly || !backendConnection)));
   $('jobReferences').hidden=!external;
+  if (external) {
+    const count=sourcePanel.referenceStatus()?.sourcesRead || 0;
+    text($('jobReferences'),count?'References · '+count:'References');
+    $('jobReferences').title=sourcePanel.hasIssues()?'Some reference sources need attention.':'References for this job';
+  }
   $('jobReferences').disabled=busy;
   $('backToJobs').hidden=!snap?.nativePhrase;
   $('refreshJobs').disabled=busy;
@@ -393,7 +398,7 @@ function renderTasks() {
   $('modeChoices').hidden=!choosing;
   $('editReviewMode').disabled=busy;
   $('modeChoices').querySelectorAll('button').forEach(control=>control.disabled=busy);
-  text($('taskHeading'),choosing?'How would you like to work?':'What would you like to do?');
+  text($('taskHeading'),choosing?'How would you like to work?':snap?.nativePhrase?'Review':'What would you like to do?');
   $('previewTask').hidden=!task||choosing;
   const hasReview=Boolean(task&&snap?.nativePhrase);
   $('editOptions').hidden=!hasReview||choosing;
@@ -431,7 +436,7 @@ function setQuestion(next) {
 
 function render() {
   renderEntry();
-  text($('status'),snap?.demo?'Demo connected':snap?.nativePhrase?'Phrase connected':snap?'Mapped reader':'Not attached');
+  text($('status'),listVisible?'Phrase jobs':snap?.demo?'Demo connected':snap?.nativePhrase?'Phrase connected':snap?'Mapped reader':'Not attached');
   text($('job'),snap?.job||(listVisible?'Phrase jobs':managed?'Open a Phrase job':'No job connected'));
   $('job').title=snap?.job||'';
   $('attach').hidden=listVisible || (managed && Boolean(snap));
@@ -497,7 +502,11 @@ function renderSegments() {
     if(s.tagged)line.append(node('span','Tagged','muted'));
     if(snap.nativePhrase){
       line.append(button('Reveal',async()=>{await rpc('reveal',{id:s.id,position:s.position});event('Revealed segment #'+s.id+'.');}));
-      if(draftable(s) && canWritePhrase())line.append(button('Draft target',async()=>openDraft(s)));
+      if(draftable(s) && canWritePhrase()){
+        line.append(button('Draft target',()=>openDraft(s)));
+        const saved=savedProposalDrafts.get(s.id);
+        if(saved && C.same(saved.before,s)) line.append(button('Open my earlier draft',()=>openDraft(s,saved.target)));
+      }
     }
     card.append(line,formattedText(s.source,s.sourceTags),formattedText(s.target,s.targetTags,'muted'));
     root.append(card);
@@ -1156,10 +1165,10 @@ function renderProposal(edit,updateBatch) {
         if (!previewTask()) throw Error('This job is no longer available for review.');
         if (edit.qaReview) return runPhraseQA(undefined,run);
         const first=snap.segments.find(row=>row.id===edit.id);
-        const scope=selected.size?chosen():snap.segments;
-        const remaining=scope.filter(row=>row.id!==edit.id && draftable(row));
+        if (snap.viewSignature!==edit.recheck.view) throw Error('The Phrase view changed. Start a new preview.');
+        const remaining=snap.segments.filter(row=>edit.recheck.ids.has(row.id) && row.id!==edit.id && draftable(row));
         if (first && draftable(first)) remaining.unshift(first);
-        return startJobReview(previewTask().instruction,remaining,null,run);
+        return startJobReview(edit.recheck.instruction || previewTask().instruction,remaining,null,run);
       },'primary'));
     return card;
   }
@@ -2184,6 +2193,8 @@ const sourcePanel=globalThis.CATSourcePanel.create({
   afterThreadSelection:()=>{if (activeTool==='jobSources' && currentDiscovery()) finishDiscoveryNavigation();},
   editorOnly:()=>managed && (basicOnly || !backendConnection),
   onContextChange:discardConnectedContent=>{
+    const recheck={view:snap?.viewSignature, ids:reviewRun?.scopeIds || new Set(proposals.map(edit=>edit.id)),
+      instruction:reviewRun?.instruction};
     revision++;
     reviewRun=null;
     history=[];
@@ -2195,11 +2206,13 @@ const sourcePanel=globalThis.CATSourcePanel.create({
     } else {
       for (const edit of proposals) {
         edit.needsReferenceCheck=true;
+        edit.recheck ??= recheck;
         if (typeof edit.target==='string' && edit.target!==edit.originalTarget) {
           savedProposalDrafts.set(edit.id,{before:edit.before,target:edit.target});
         }
       }
     }
+    renderSegments();
     showProposals();
   },
 });
