@@ -83,19 +83,24 @@
       }
     }
 
-    function selectItems(items, checked) {
-      if (mode === 'basic' && checked) {
-        for (const source of loadedItems()) excluded.add(source.selectionId);
-        mode = 'enhanced';
-        $('discoveryMode').value = mode;
-      }
-      for (const source of items) {
-        if (checked) excluded.delete(source.selectionId);
-        else excluded.add(source.selectionId);
-      }
-      saveSelection();
+    function selectItems(items, checkbox) {
+      const checked = checkbox.checked;
+      // A native click already toggled the box. Show the committed choice while the guard checks the job.
       syncChecks();
-      onContextChange();
+      return guard(() => {
+        if (mode === 'basic' && checked) {
+          for (const source of loadedItems()) excluded.add(source.selectionId);
+          mode = 'enhanced';
+          $('discoveryMode').value = mode;
+        }
+        for (const source of items) {
+          if (checked) excluded.delete(source.selectionId);
+          else excluded.add(source.selectionId);
+        }
+        saveSelection();
+        syncChecks();
+        onContextChange();
+      });
     }
 
     function renderSources() {
@@ -107,7 +112,7 @@
         checkbox.type = 'checkbox';
         checkbox.id = 'include-' + source.id;
         checkbox.disabled = Boolean(active);
-        checkbox.onchange = () => guard(() => selectItems([source], checkbox.checked));
+        checkbox.onchange = () => selectItems([source], checkbox);
         const row = node('div', null, 'source-line');
         const title = node('label', source.title);
         title.htmlFor = checkbox.id;
@@ -123,7 +128,8 @@
           const affectsReview = included(source);
           if (source === pasted) $('references').value = '';
           else sources.delete(source.id);
-          excluded.delete(source.selectionId);
+          if (source.automatic) excluded.add(source.selectionId);
+          else excluded.delete(source.selectionId);
           saveSelection();
           if (source.kind === 'assignment') {
             contact = null;
@@ -595,7 +601,7 @@
     };
     $('chooseReferences').onclick = () => $('referenceFiles').click();
     $('chooseFolder').onclick = () => $('referenceFolder').click();
-    $('includeAllReferences').onchange = e => guard(() => selectItems(loadedItems(), e.target.checked));
+    $('includeAllReferences').onchange = e => selectItems(loadedItems(), e.target);
     for (const id of ['referenceFiles','referenceFolder']) {
       const input = $(id);
       input.onchange = () => {

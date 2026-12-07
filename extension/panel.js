@@ -2278,6 +2278,7 @@ const sourcePanel=globalThis.CATSourcePanel.create({
   afterThreadSelection:()=>{if (activeTool==='jobSources' && currentDiscovery()) finishDiscoveryNavigation();},
   editorOnly:()=>managed && (basicOnly || !backendConnection),
   onContextChange:discardConnectedContent=>{
+    if (sourcePanel.selectionCount().total) referencePrompt=false;
     const recheck={view:snap?.viewSignature, ids:reviewRun?.scopeIds || new Set(proposals.map(edit=>edit.id)),
       instruction:reviewRun?.instruction};
     revision++;
