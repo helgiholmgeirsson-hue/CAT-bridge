@@ -319,7 +319,9 @@ def run_in_chromium(token):
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
 
             job.close()
-            expect(panel.locator('#status')).to_have_text('Not attached')
+            listing.bring_to_front()
+            expect(panel.locator('#status')).to_have_text('Phrase jobs')
+            expect(panel.locator('#listedJobs .job-choice')).to_have_count(1)
             reopened = context.new_page()
             displayed_job=reopened
             reopened.goto(JOB_URL)
