@@ -53,6 +53,23 @@ class HostedService(unittest.TestCase):
             self.assertEqual(self.post()[0], '200 OK')
         self.assertEqual(self.post()[0], '429 Too Many Requests')
 
+    def test_provider_limits_report_who_can_resolve_them(self):
+        from urllib.error import HTTPError
+        cases = [
+            ({'code': 'insufficient_quota'}, 'api_quota_exhausted', 'service owner'),
+            ({'type': 'rate_limit_error'}, 'api_rate_limited', 'Retry this batch'),
+            ({}, 'api_usage_or_rate_limit', 'usage or rate limit'),
+        ]
+        for details, code, advice in cases:
+            with self.subTest(code=code):
+                raw = json.dumps({'error': {**details, 'message': 'upstream private detail'}}).encode()
+                error = HTTPError('https://api.openai.com/v1/responses', 429, 'fixture', {}, io.BytesIO(raw))
+                with patch.object(server, 'KEY', 'test-key'), patch.object(server.OPENAI_HTTP, 'open', side_effect=error):
+                    status, _, reply = self.post('/test-ai')
+                self.assertEqual((status, reply['code']), ('502 Bad Gateway', code))
+                self.assertIn(advice, reply['error'])
+                self.assertNotIn('private detail', reply['error'])
+
     def test_setup_mode_exposes_health_and_blocks_project_requests(self):
         with patch.dict('os.environ', {'CATBRIDGE_SETUP_MODE': '1'}, clear=True), patch.object(
             hosted, 'AccountVerifier',

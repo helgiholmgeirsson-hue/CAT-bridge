@@ -151,6 +151,8 @@ class ManagedAPI:
         except server.ProviderError as error:
             guidance = {
                 'api_rate_limited': 'The AI provider is busy. Retry this batch shortly.',
+                'api_quota_exhausted': 'The hosted AI project has reached its usage limit. The CAT Bridge service owner needs to check its billing and usage limits.',
+                'api_usage_or_rate_limit': 'The hosted AI provider reported a usage or rate limit. Try again shortly. If it persists, contact the CAT Bridge service owner.',
                 'api_access_denied': 'The hosted provider denied this request. Contact the CAT Bridge service owner.',
                 'api_model_unavailable': 'The configured model is unavailable. Contact the CAT Bridge service owner.',
                 'api_key_invalid': 'The hosted provider credential needs attention from the CAT Bridge service owner.',

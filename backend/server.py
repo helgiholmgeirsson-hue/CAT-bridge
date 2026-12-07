@@ -310,14 +310,26 @@ def provider_response(body, key, timeout):
         with OPENAI_HTTP.open(request, timeout=timeout) as response:
             response_data = json.load(response)
     except urllib.error.HTTPError as error:
+        if error.code == 429:
+            with error:
+                try:
+                    payload = json.loads(error.read(8192))
+                except (ValueError, OSError):
+                    payload = None
+            details = payload.get('error') if isinstance(payload, dict) else None
+            identifiers = (details.get('code'), details.get('type')) if isinstance(details, dict) else ()
+            if any(value in ('insufficient_quota', 'billing_hard_limit_reached', 'usage_limit_reached')
+                   for value in identifiers):
+                raise ProviderError('api_quota_exhausted', 'The OpenAI API project has reached its usage limit. Check its billing and usage limits.') from None
+            if any(value in ('rate_limit_exceeded', 'rate_limit_error', 'rate_limit_reached') for value in identifiers):
+                raise ProviderError('api_rate_limited', 'OpenAI reached a temporary request or token rate limit. Retry this batch shortly.') from None
+            raise ProviderError('api_usage_or_rate_limit', 'OpenAI reported a usage or rate limit. Check API billing and project limits if it persists.') from None
         guidance = {
             401: 'OpenAI rejected the API key. Enter a valid key in CAT Bridge Setup.',
             403: 'OpenAI denied access. Check the key’s project permissions and model access.',
             404: 'OpenAI could not find the configured model. Check CATBRIDGE_MODEL and your project’s model access.',
-            429: 'OpenAI reported a usage or rate limit. Check API billing and project limits before retrying.',
         }
-        code = {401:'api_key_invalid', 403:'api_access_denied', 404:'api_model_unavailable',
-                429:'api_rate_limited'}.get(error.code, 'api_http_error')
+        code = {401:'api_key_invalid', 403:'api_access_denied', 404:'api_model_unavailable'}.get(error.code, 'api_http_error')
         raise ProviderError(code, guidance.get(error.code, f'OpenAI returned HTTP {error.code}.')) from None
     except (OSError, ValueError):
         raise ProviderError('api_unreachable', 'The backend could not connect to OpenAI or read its response.') from None
