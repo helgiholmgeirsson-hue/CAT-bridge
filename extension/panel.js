@@ -2029,9 +2029,10 @@ function choosePreviewScope(message,rows,mode,warnings,qaReview) {
   if (!warnings && selected.size && !picked.length) throw Error('The selection has no editable segments. Change the selection in Segments.');
   if (snap.nativePhrase) {
     if (!warnings && picked.length && picked.length<rows.length) {
+      const label=rows.some(row=>row.readOnly!==false)?'All reviewable in view':'All editable in view';
       return setQuestion({title:'Which segments should I use?',detail:'Choose the review scope.',
         actions:[{label:'Selected segments ('+picked.length+')',primary:true,run:()=>startJobReview(message,picked)},
-          {label:'All editable in view ('+rows.length+')',run:()=>startJobReview(message,rows)}]});
+          {label:label+' ('+rows.length+')',run:()=>startJobReview(message,rows)}]});
     }
     return startJobReview(message,toProcess,qaReview);
   }
@@ -2081,7 +2082,9 @@ async function send(preview=false) {
     if (revision!==rev) return;
     const task=previewTask();
     if (!task) throw Error('The current job has no supported editable workflow.');
-    const rows=snap.segments.filter(snap.demo?eligible:C.phraseReviewable);
+    const writableJob=snap.readOnly===false || (snap.readOnly===undefined && snap.segments.some(draftable));
+    const reviewable=row=>C.phraseReviewable(row) && (!writableJob || row.readOnly!==true || selected.has(row.id));
+    const rows=snap.segments.filter(snap.demo?eligible:reviewable);
     viewAllProposals=false;
     return choosePreviewScope(task.instruction,rows,mode);
   }
