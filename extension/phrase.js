@@ -386,8 +386,16 @@
     async function scan(forDiscovery = false) {
       if (scanning || (discovering && !forDiscovery)) throw Error('A Phrase scan is already running.');
       if (writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
+      scanning=true;
+      if (!forDiscovery) cancelled=false;
+      try { return await collectView(); }
+      finally { scanning=false; }
+    }
+
+    async function collectView() {
       const startingView = currentView(doc);
       const live = await stateView(startingView);
+      if (cancelled) return {...(live?.snap || snapshot([],startingView)),coverage:'partial',reason:'Scan stopped.'};
       if (live?.snap.coverage === 'view') return live.snap;
       if (startingView.reported === 0 && !mounted(startingView).length) return snapshot([], startingView, 'view');
       const scroll = startingView.scroll;
@@ -396,8 +404,6 @@
       const found = new Map();
       const offsets = new Map();
       let reason = '';
-      scanning = true;
-      cancelled = false;
       anchors = new Map();
       anchorSignature = null;
       function collect(view) {
@@ -442,7 +448,6 @@
         if (cancelled) reason = 'Scan stopped.';
       } finally {
         scroll.scrollTop = previousTop;
-        scanning = false;
       }
       await pause();
       const current = currentView(doc);
