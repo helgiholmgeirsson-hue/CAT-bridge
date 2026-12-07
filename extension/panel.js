@@ -17,10 +17,11 @@ let discovery=null, discoveryRunning=false, previewPending=false;
 let pendingQAIssue=null;
 let activeTool='chat', referencePrompt=false, qaRunning=false, discoveryTicket=0;
 let jobList=null, listVisible=false, listGeneration=0;
-const skippedReferences=new Set(), reviewedJobs=new Set(), savedProposalDrafts=new Map();
+const reviewedJobs=new Set(), savedProposalDrafts=new Map();
 const selectedProposals=new Set();
 const appliedTargets=new Map();
 let proposalIndex=0, viewAllProposals=false;
+let lastRevealedSuggestion=null;
 let applying=false, historyExpanded=false;
 const pageSize=50;
 const previewTasks=new Map([
@@ -53,6 +54,7 @@ function bubble(role,s) {
 }
 function toggle(name) {
   activeTool=name;
+  if (name!=='chat') $('linguistIntro').hidden=true;
   $('moreTools').open=false;
   $('toolTray').hidden=name==='chat';
   $('toolTray').scrollTop=0;
@@ -77,8 +79,8 @@ function updateWorkSurface() {
   const external=Boolean(snap?.nativePhrase && !(managed && (basicOnly || !backendConnection)));
   $('jobReferences').hidden=!external;
   if (external) {
-    const count=sourcePanel.referenceStatus()?.sourcesRead || 0;
-    text($('jobReferences'),count?'References · '+count:'References');
+    const count=sourcePanel.selectionCount();
+    text($('jobReferences'),count.total?'References · '+count.included:'References');
     $('jobReferences').title=sourcePanel.hasIssues()?'Some reference sources need attention.':'References for this job';
   }
   $('jobReferences').disabled=busy;
@@ -87,13 +89,33 @@ function updateWorkSurface() {
   $('continueReview').disabled=$('promptAdd').disabled=$('promptSkip').disabled=busy;
   document.querySelector('[data-tab="discovery"]').hidden=!snap?.nativePhrase;
   document.querySelector('[data-tab="segments"]').hidden=!snap;
+  $('openHistory').hidden=!$('changeHistory') || Boolean(question || referencePrompt);
   $('event').classList.toggle('working',busy && workspaceOpen);
 }
+function jobPreferenceKey(name) {
+  const owner=managed ? backendConnection?.consentId : 'local';
+  return owner && tab?.jobId && snap?.nativePhrase
+    ? 'catbridge.'+name+':'+owner+':'+encodeURIComponent(tab.jobId) : null;
+}
+function showReferenceGreeting() {
+  const key=jobPreferenceKey('referenceGreeting');
+  const scan=currentDiscovery();
+  if (!key || !scan || basicOnly || !sourcePanel.hasReferences() || activeTool!=='chat' ||
+      question || proposals.length || localStorage.getItem(key)) return;
+  const message=sourcePanel.hasIssues() ? "I've read the available reference material. Some sources still need attention."
+    : !scan.complete ? "I've read the reference material. Discovery could only check part of the editor."
+    : "I've read the reference material, now I'm all set and ready!";
+  $('linguistIntro').hidden=false;
+  text($('introText'),message);
+  localStorage.setItem(key,'1');
+}
 function continueToReview() {
-  if (tab?.jobId) skippedReferences.add(tab.jobId);
+  const skipKey=jobPreferenceKey('skipReferencePrompt');
+  if (skipKey) localStorage.setItem(skipKey,'1');
   referencePrompt=false;
   toggle('chat');
   renderTasks();
+  showReferenceGreeting();
   if (proposals.length) $('proposals').scrollIntoView({block:'start'});
   else if (!$('previewTask').hidden) $('previewTask').focus();
 }
@@ -106,12 +128,18 @@ document.querySelectorAll('.nav').forEach(control=>{
   control.onclick=()=>toggle(activeTool===control.dataset.tab?'chat':control.dataset.tab);
 });
 $('closeTool').onclick=()=>toggle('chat');
+$('openHistory').onclick=()=>{
+  toggle('chat');
+  const log=$('changeHistory');
+  if (log) { log.open=true; log.querySelector('summary').focus(); }
+};
 $('jobReferences').onclick=()=>activeTool==='jobSources'?continueToReview():openReferences();
 $('promptAdd').onclick=openReferences;
 $('promptSkip').onclick=$('continueReview').onclick=continueToReview;
 document.addEventListener('keydown',key=>{
   if (key.key!=='Escape') return;
   if ($('moreTools').open) { $('moreTools').open=false; $('moreTools').querySelector('summary').focus(); }
+  else if (activeTool==='jobSources') { if (!busy) continueToReview(); }
   else if (activeTool!=='chat') toggle('chat');
 });
 function clearProposals(){
@@ -119,6 +147,7 @@ function clearProposals(){
   if (log) historyExpanded=log.open;
   proposals=[];
   proposalIndex=0;
+  lastRevealedSuggestion=null;
   selectedProposals.clear();
   $('proposals').replaceChildren();
 }
@@ -148,6 +177,8 @@ function invalidate() {
   $('downloadReport').disabled=true;
   $('diagnostics').hidden=true;
   $('messages').replaceChildren();
+  $('message').value='';
+  $('linguistIntro').hidden=true;
   $('chatHistory').open=false;
   $('chatHistory').hidden=true;
   $('references').value='';
@@ -169,6 +200,7 @@ async function guard(fn) {
   renderTasks();
   try {
     await fn();
+    await revealCurrentSuggestion();
   } catch (error) {
     event(error.message||String(error));
   } finally {
@@ -390,7 +422,8 @@ function renderTasks() {
   $('question').hidden=!question;
   $('attach').disabled=busy;
   $('questionChoices').querySelectorAll('button').forEach(control=>control.disabled=busy);
-  $('message').disabled=$('send').disabled=busy || !snap;
+  $('message').disabled=!snap;
+  $('send').disabled=busy || !snap;
   $('clearChat').disabled=busy || Boolean(question);
   $('previewTask').disabled=$('qaTask').disabled=busy;
   $('proposals').hidden=Boolean(question) || referencePrompt;
@@ -502,6 +535,8 @@ function renderSegments() {
     if(s.tagged)line.append(node('span','Tagged','muted'));
     if(snap.nativePhrase){
       line.append(button('Reveal',async()=>{await rpc('reveal',{id:s.id,position:s.position});event('Revealed segment #'+s.id+'.');}));
+      const key=changeKey(s.id);
+      if (key && localStorage.getItem(key)) line.append(button('Restore original',()=>restoreOriginal(key)));
       if(draftable(s) && canWritePhrase()){
         line.append(button('Draft target',()=>openDraft(s)));
         const saved=savedProposalDrafts.get(s.id);
@@ -673,12 +708,16 @@ function finishDiscoveryNavigation() {
     event('Select the assignment thread or continue to review.');
     return;
   }
-  referencePrompt=Boolean(previewTask() && !basicOnly && !sourcePanel.hasReferences() && !skippedReferences.has(tab.jobId));
-  text($('promptDetail'),sourcePanel.hasIssues()?'No additional reference material is loaded. Some sources need attention.'
-    :'No additional reference material is loaded for this job.');
+  const key=jobPreferenceKey('skipReferencePrompt');
+  referencePrompt=Boolean(key && !basicOnly && !sourcePanel.selectionCount().total && !localStorage.getItem(key));
+  const scan=currentDiscovery();
+  const editor=scan?.complete ? "I've reviewed the editor." : scan?.read ? "I've reviewed the available segments." : "I couldn't read any editor segments.";
+  text($('promptDetail'),editor+(sourcePanel.hasIssues() ? " I couldn't load additional reference material." : '')+
+    ' Would you like to add any reference material before we continue?');
   toggle('chat');
   renderTasks();
   if (referencePrompt) $('referencePromptTitle').focus();
+  else showReferenceGreeting();
 }
 function eligible(s){return s.locked===false&&s.confirmed===false&&!s.tagged;}
 function chosen(){return snap?.segments.filter(s=>selected.has(s.id))||[];}
@@ -1101,6 +1140,7 @@ function renderChangeHistory() {
 function showProposals() {
   const root=$('proposals');
   const changes=renderChangeHistory();
+  $('openHistory').hidden=!changes || Boolean(question || referencePrompt);
   root.replaceChildren();
   if (snap?.nativePhrase && snap.jobStatus==='Accepted' && canWritePhrase() && appliedTargets.size && !applying) {
     const confirmApplied=button('Confirm applied edits ('+appliedTargets.size+')',()=>reviewPhraseConfirmation([...appliedTargets.values()]));
@@ -1115,6 +1155,7 @@ function showProposals() {
     if (changes) root.append(changes);
     return;
   }
+  $('linguistIntro').hidden=true;
 
   if (proposalIndex>=proposals.length) proposalIndex=0;
   const actions=node('div',undefined,'toolbar');
@@ -1193,7 +1234,11 @@ function renderProposal(edit,updateBatch) {
     pick.append(checkbox,node('strong','Segment '+edit.id));
     card.append(pick);
   } else {
-    card.append(node('strong','Segment '+edit.id));
+    if (snap.nativePhrase) {
+      const link=button('Segment '+edit.id+' ↗',()=>rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true}),'segment-link');
+      link.title='Show segment '+edit.id+' in Phrase';
+      card.append(link);
+    } else card.append(node('strong','Segment '+edit.id));
   }
   const input=node('textarea',undefined,'new');
   input.id='proposalTarget'+edit.id;
@@ -1247,8 +1292,13 @@ function renderProposal(edit,updateBatch) {
     edit.target=input.value;
     update();
   };
-  if (!edit.qaReview) card.append(node('span','Source','sub'),formattedText(edit.before.source,edit.before.sourceTags),
-    node('span','Current target','sub'),formattedText(edit.before.target,edit.before.targetTags,'old'));
+  const context=node('details',undefined,'segment-context');
+  if (!edit.qaReview) {
+    const container=snap.nativePhrase?context:card;
+    if (container===context) context.append(node('summary','Source and current target'));
+    container.append(node('span','Source','sub'),formattedText(edit.before.source,edit.before.sourceTags),
+      node('span','Current target','sub'),formattedText(edit.before.target,edit.before.targetTags,'old'));
+  }
   card.append(label,input);
   const why=renderProposalReason(edit);
   const saved=savedProposalDrafts.get(edit.id);
@@ -1263,8 +1313,25 @@ function renderProposal(edit,updateBatch) {
   }
   card.append(why);
   card.append(issue,actions);
+  if (!edit.qaReview && snap.nativePhrase) card.append(context);
   update();
   return card;
+}
+
+async function revealCurrentSuggestion() {
+  if (activeTool!=='chat' || !snap?.nativePhrase || viewAllProposals || question || referencePrompt || applying) return;
+  const edit=proposals[proposalIndex];
+  if (!edit || edit===lastRevealedSuggestion || edit.needsReferenceCheck || $('proposals').hidden) return;
+  lastRevealedSuggestion=edit;
+  const attached=tab;
+  try {
+    await rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true});
+  } catch (error) {
+    if (tab!==attached || proposals[proposalIndex]!==edit) return;
+    const details=$('proposals').querySelector('.segment-context');
+    if (details) details.open=true;
+    event('Could not show segment '+edit.id+' in Phrase. '+error.message);
+  }
 }
 
 function renderProposalReason(edit) {
@@ -1621,7 +1688,7 @@ function makeRequest(message,rows,mode,warnings=[]) {
       qaWarnings,
       catEvidence,
       referenceEvidence,
-      references:mode==='api' && sourcePanel.mode()!=='basic' ? $('references').value:'', history:history.slice(-6),
+      references:mode==='api' ? sourcePanel.referenceText() : '', history:history.slice(-6),
       cat:mode==='api' && $('includeCat').checked?snap.cat:'',
     },
   };
@@ -2089,7 +2156,19 @@ function chooseWorkMode(value) {
   clearProposals();
   render();
 }
-$('message').onfocus=()=>{ if (!$('chatHistory').hidden) $('chatHistory').open=true; };
+$('dismissIntro').onclick=()=>{ $('linguistIntro').hidden=true; $('message').focus(); };
+$('workspace').addEventListener('click',e=>{
+  if (!$('linguistIntro').contains(e.target)) $('linguistIntro').hidden=true;
+},true);
+$('message').onfocus=()=>{
+  $('linguistIntro').hidden=true;
+  if (!$('chatHistory').hidden) $('chatHistory').open=true;
+};
+$('message').onkeydown=key=>{
+  if (key.key!=='Enter' || key.shiftKey || key.isComposing) return;
+  key.preventDefault();
+  if (!$('send').disabled && $('message').value.trim()) $('send').click();
+};
 $('composer').addEventListener('focusout',e=>{
   if (!$('composer').contains(e.relatedTarget)) $('chatHistory').open=false;
 });
@@ -2119,7 +2198,7 @@ set('acceptStartTerms',()=>{
 set('signOutAccount',async()=>{
   await account.signOut();
   jobList=null; listVisible=false; listGeneration++;
-  skippedReferences.clear(); reviewedJobs.clear();
+  reviewedJobs.clear();
   globalThis.CATWorkspace.setOwner('');
   backendConnection=null;
   workspaceOpen=false;
@@ -2188,7 +2267,7 @@ chrome.tabs.onRemoved.addListener(id=>{
 const sourcePanel=globalThis.CATSourcePanel.create({
   current:()=>snap?.nativePhrase&&tab?{...snap,attachment:tab,
     editorLinks:(discovery?.records||[]).flatMap(row=>globalThis.CATReferences.textLinks(row.note||''))}:null,
-  request, guard, event,
+  request, guard, event, jobPreferenceKey,
   showSources:openReferences,
   afterThreadSelection:()=>{if (activeTool==='jobSources' && currentDiscovery()) finishDiscoveryNavigation();},
   editorOnly:()=>managed && (basicOnly || !backendConnection),

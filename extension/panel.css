@@ -15,8 +15,8 @@
 .discovery-help summary { cursor: pointer; color: var(--blue); font-weight: 600; }
 .reference-link-form { display: flex; align-items: stretch; gap: 6px; }
 .reference-link-form button { flex-shrink: 0; }
-.source-card { background: var(--paper); border-radius: 6px; display: flex; align-items: flex-start; gap: 8px; padding: 8px; margin-top: 8px; }
-.source-line { flex: 1; min-width: 0; }
+.source-card { display: flex; align-items: center; gap: 7px; padding: 7px 0; border-top: 1px solid var(--line); }
+.source-line { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .source-line>* { display: block; }
 #outsideReferences h2, #assignmentContact h2 { margin: 0 0 5px; }
 
@@ -75,9 +75,15 @@ nav button { padding: 8px 4px; }
 #tasks .toolbar { margin-bottom: 4px; }
 #editOptions { margin: 4px 0 8px; }
 #editOptions select { margin-top: 6px; }
-.composer { flex: none; margin: 0; padding: 8px 12px 4px; background: white; border-top: 1px solid var(--line); }
-.composer textarea { display: block; min-height: 40px; max-height: 24dvh; }
-.composer .toolbar { justify-content: space-between; margin: 4px 0 0; }
+.composer { flex: none; position: relative; margin: 0; padding: 8px 12px; background: white; border-top: 1px solid var(--line); max-height: 44dvh; overflow-y: auto; }
+.composer-heading label[for="message"] { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 5px; font-size: 12px; color: var(--blue); cursor: text; }
+.message-field { display: flex; align-items: flex-end; gap: 5px; border: 1px solid #aebfb5; border-radius: 8px; padding: 3px; }
+.message-field:focus-within { outline: 2px solid var(--blue); outline-offset: -1px; }
+.message-field textarea { display: block; border: 0; outline: 0; resize: none; padding: 5px 7px; }
+.message-field button { flex: none; width: 30px; height: 30px; padding: 0; font-size: 18px; line-height: 1; }
+#chatHistory { position: relative; }
+#chatHistory summary { position: absolute; right: 0; bottom: 100%; margin-bottom: 5px; }
+#chatHistory #clearChat { display: block; margin-left: auto; font-size: 11px; padding: 2px 6px; }
 .mode-choices { display: grid; gap: .45rem; margin: .5rem 0; }
 .mode-choices button { width: 100%; text-align: left; padding: 9px 12px; }
 .mode-choices strong, .mode-choices span { display: block; }
@@ -120,9 +126,39 @@ nav button { padding: 8px 4px; }
 .job-choice { display:block; width:100%; text-align:left; overflow-wrap:anywhere; margin:7px 0; padding:10px 12px; font-weight:600; }
 .job-choice span,.job-choice small { display:block; margin-top:3px; font-weight:400; }
 #chat.composer-only { flex:0 0 auto; }
-.drop-zone { padding:12px; background:#f6faf7; border:1px dashed #85a692; border-radius:7px; }
+.drop-zone { display:grid; justify-items:center; align-content:center; text-align:center; min-height:118px; padding:15px 12px; background:#f6faf7; border:1px dashed #85a692; border-radius:8px; }
 .drop-zone.dragging { border-color:#146446; background:#e2f2e7; }
-.drop-zone .toolbar { margin:8px 0 0; }
+.drop-zone .toolbar { justify-content:center; margin:7px 0 0; }
+.drop-zone button { min-height:26px; padding:3px 8px; font-size:12px; }
+#outsideReferences .jobline { margin-bottom:8px; }
+#outsideReferences .drop-zone p { margin:3px 0; }
+#loadedReferences { margin:14px 0 8px; }
+.reference-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; }
+.reference-heading h3 { margin:0; font-size:13px; }
+.reference-heading .sub { margin-left:auto; }
+#loadedReferences .include-all { display:flex; align-items:center; gap:8px; margin:4px 0; padding:4px 0; }
+#loadedReferences input[type="checkbox"] { flex:none; margin:0 2px; width:15px; height:15px; }
+.segment-link { background:transparent; color:var(--blue); border:0; font-weight:700; padding:2px 3px; }
+.proposal .segment-context summary { color:var(--muted); font-weight:500; font-size:12px; }
+.source-line label { cursor:pointer; padding:2px 0; }
+#referenceSources .source-line label { margin:0; }
+.source-card a { color:var(--blue); font-size:11px; }
+.source-card .remove-source { flex:none; min-width:25px; min-height:25px; padding:0; font-size:17px; }
+.linguist-mark { position:relative; flex:none; display:inline-block; width:16px; height:12px; border:1.6px solid currentColor; border-radius:5px; color:var(--blue); }
+.linguist-mark::after { content:''; position:absolute; left:2px; bottom:-3px; width:4px; height:4px; border-left:1.6px solid; border-bottom:1.6px solid; background:white; transform:skewY(-30deg); }
+.linguist-note { display:flex; align-items:flex-start; gap:9px; }
+#referencePrompt { margin:10px 0; }
+#linguistIntro { margin:0 0 8px; }
+.linguist-mark.face { width:26px; height:22px; margin:5px 1px; border-radius:8px; background:#e5f1e9; }
+.linguist-mark.face::before { content:''; position:absolute; top:5px; left:6px; width:3px; height:3px; background:currentColor; border-radius:50%; box-shadow:8px 0 currentColor; }
+.linguist-mark.face::after { background:#e5f1e9; }
+.linguist-mark.face i { position:absolute; top:10px; left:8px; width:8px; height:5px; border:solid currentColor; border-width:0 0 1.6px; border-radius:0 0 6px 6px; }
+.greeting-bubble { flex:1; min-width:0; color:#214a39; background:#edf6f0; border:1px solid #d5e5da; border-radius:3px 10px 10px 10px; padding:9px 11px; }
+.greeting-bubble h2 { font-size:12px; margin:0 0 3px; }
+.greeting-bubble p { margin:0; }
+.greeting-bubble .toolbar { margin:8px 0 0; }
+#linguistIntro .greeting-bubble { display:flex; align-items:flex-start; gap:6px; font-size:12px; }
+#dismissIntro { margin-left:auto; padding:0; min-width:24px; min-height:24px; }
 .source-return { position:sticky; bottom:0; padding:8px 0; background:#fff; }
 #event.working { background:linear-gradient(100deg,#335a4b 38%,#69977e 46%,#91b49b 50%,#69977e 54%,#335a4b 62%);
   background-size:275% 100%; color:transparent; background-clip:text; -webkit-background-clip:text; animation:status-light 1.9s linear infinite; }

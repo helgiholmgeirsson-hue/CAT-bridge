@@ -450,9 +450,14 @@
       return entry;
     }
 
-    async function reveal(id, position) {
+    async function reveal(id, position, highlight = false) {
       if (scanning || discovering || writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
-      return (await locateSegment(id, position)).row;
+      const entry = await locateSegment(id, position);
+      if (highlight) {
+        // Point out the row without activating its editor or triggering a match lookup.
+        entry.element.animate?.([{boxShadow:'inset 4px 0 #147154'}, {boxShadow:'inset 4px 0 #147154'}], 1800);
+      }
+      return entry.row;
     }
 
     const activeId = () => doc.querySelector('.twe_segment.twe_active .twe_position')?.textContent.trim();

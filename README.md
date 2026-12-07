@@ -1,4 +1,4 @@
-# CAT Bridge 0.9.0
+# CAT Bridge 0.9.1
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -6,9 +6,11 @@ CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned
 
 Open the Phrase Jobs list and choose a file in CAT Bridge. The list shows accepted jobs on the current Phrase page. The extension opens the chosen editor and starts Discovery. You can also start from an open editor.
 
-After the editor scan and any configured reference search, CAT Bridge advances to Review. If no additional material is loaded, choose **Add references** or **Not now**. Drop files or folders in the reference area, use **Choose files** or **Choose folder**, or add a website, shared Drive link or direct file URL. The panel lists sources it could read and reports inaccessible items separately. Adding material to a Basic job enables Enhanced for that job. **References** reopens the same area during Review. Existing suggestions remain available for rechecking against the updated material.
+After Discovery reads additional material, the AI linguist introduces itself once and opens Review. If Discovery finds no material, choose **Add reference material** or **Not now**. The second choice opens Review with the available editor, TM and termbase evidence. CAT Bridge remembers that choice for this job.
 
-**More (⋯)** opens Discovery details, the segment list and Settings. **Finish review** returns to the job list after the final verified QA handoff and marks the job reviewed in this panel session. **Back to jobs** is available for leaving earlier. The translator controls completion in Phrase.
+Drop files or folders, use **Choose files** or **Choose folder**, or enter a website, shared Drive folder or file link under **Fetch from**. **Loaded material** lists the sources CAT Bridge read. Use **Include all** or the individual checkboxes to choose which sources the AI can use for review. Pasted instructions also have a checkbox. **References** reopens the picker during review. A change to the evidence marks pending suggestions for rechecking and keeps your edited drafts. Adding material to a Basic job enables Enhanced for that job.
+
+**More (⋯)** opens Discovery details, **All segments**, saved **Change history** and Settings. A guided suggestion brings its segment into view in Phrase. Use **Restore original** in the segment list or history to recover a saved target and its confirmation state. **Finish review** returns to the job list after the final verified QA handoff. The translator controls completion in Phrase.
 
 ## Install the managed extension
 
@@ -32,7 +34,7 @@ Keep the Phrase tab visible while CAT Bridge operates the editor. By default Dis
 
 ## Review and QA
 
-Choose the suggested translation, MTPE or revision task above the conversation, or type an instruction. **Discovery**, **Segments** and **Settings** expand above the conversation while the composer stays onscreen. You can revoke the AI processing terms in **Settings**.
+Choose the suggested translation, MTPE or revision task, or type an instruction in **Ask about something**. The AI linguist chat stays at the bottom. Focus the field to expand it or open **Conversation** to read earlier messages. Enter sends a message and Shift+Enter adds a line. You can revoke the AI processing terms in **Settings**.
 
 The [startup brief](backend/editor_brief.py) accompanies each AI request. It explains the assigned linguist’s role, how to use the job’s references, what counts as a justified edit, and how to report Phrase actions. Each request also includes the applicable job evidence and separate coverage for the editor scan and reference search. Expand **Why** to see each proposal’s reason and verified excerpts with their source and line where available.
 
@@ -52,7 +54,7 @@ Chat can reveal a named segment, run native Phrase QA, or open the confirmation 
 
 ## Local test bundle
 
-Unzip `CAT_Bridge_v0.8.1.zip` into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
+Unzip the local test bundle into a folder you can keep. Go to `chrome://extensions` or `edge://extensions`, enable Developer mode, select **Load unpacked**, and choose `catbridge/extension`. When updating an existing unpacked install, replace its files and reload the extension.
 
 Basic and local reference reading work with the extension alone. To try links or AI through the local service, run `START-WINDOWS.bat` from the bundle with Python 3.10 or later. Keep the terminal open and pair once from the extension’s **Settings** using its current token. Use `OPENAI_API_KEY` in the service environment or **Test and use key** in Settings for live AI. The key test submits a synthetic prompt. Install `pypdf` in this Python environment to enable PDF extraction. The terminal also prints the link for the synthetic practice job.
 

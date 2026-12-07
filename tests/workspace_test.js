@@ -195,6 +195,19 @@ async function testWorkspacePanel() {
       || !$('referenceSources').textContent.includes('Reference set/Rules/Terms.txt')) throw Error('Read every drop batch and keep relative paths');
   const excerpts=panel.evidence([{source:'registered name',target:''}]).flatMap(source=>source.passages);
   if (!excerpts.some(p=>p.text==='Keep the registered name.')) throw Error('Dropped file text must reach review evidence');
+  $('references').value='Keep product names.';
+  $('references').dispatchEvent(new Event('input'));
+  const all=$('includeAllReferences');
+  if (!all.checked || $('includedCount').textContent!=='3 of 3 included') throw Error('List files and pasted instructions together.');
+  all.click();
+  await done;
+  if (panel.hasReferences() || panel.referenceText() || panel.evidence([]).length || all.indeterminate) throw Error('Exclude all material from both review input channels.');
+  $('referenceSources').querySelector('input').click();
+  await done;
+  if (!all.indeterminate || panel.evidence([]).length!==1 || panel.referenceText()) throw Error('Include one file without including pasted instructions.');
+  all.click();
+  await done;
+  if (!all.checked || panel.referenceText()!=='Keep product names.' || panel.evidence([]).length!==2) throw Error('Include all from a mixed selection.');
   return 'Full Discovery panel passed: account picker, thread choice, private links, source citations and disconnect.';
 }
 
@@ -274,7 +287,8 @@ async function testManagedPanel() {
     'Attach the active Phrase frame and discover it without a click');
   if (el('workspace').hidden || !el('attach').hidden || scans() !== 1) throw Error('Discovery should attach the active job once.');
 
-  if (el('referencePrompt').hidden) throw Error('Missing reference choice after sign-in and Discovery.');
+  if (el('referencePrompt').hidden || !el('linguistIntro').hidden
+      || !el('promptDetail').textContent.includes("I've reviewed the editor.")) throw Error('Offer references without claiming to have read any.');
   el('promptSkip').click();
   nav('discovery');
   if (el('discovery').hidden || el('chat').hidden) throw Error('Discovery opens beside the persistent conversation.');
@@ -301,7 +315,35 @@ async function testManagedPanel() {
   }
   managedFixture.activateAnotherEditor();
   await wait(() => scans() === 2 && !el('send').disabled, 'Discover the newly active editor automatically');
-  if (!el('question').hidden || el('proposalTarget1')) throw Error('A new editor should start a fresh review.');
+  if (!el('question').hidden || el('proposalTarget1') || !el('referencePrompt').hidden) throw Error('Reopening the job must respect Not now.');
+
+  el('discoveryDefault').value='full';
+  el('discoveryDefault').dispatchEvent(new Event('change'));
+  CATWorkspace.grants=()=>['mail'];
+  CATWorkspace.findEmail=async job=>({
+    sources:job.jobId==='Unreadable' ? [] : [{kind:'attachment', messageId:'fixture-letter',
+      title:'Terms.txt', text:'Use the approved name.'}], links:[],
+    issues:job.jobId==='Unreadable' ? ['The attachment could not be read.'] : [],
+  });
+  managedFixture.activateAnotherEditor('AutoFound');
+  await wait(()=>!el('linguistIntro').hidden && !el('send').disabled, 'Greet after an automatic import without a manual upload');
+  if (el('introText').textContent!=="I've read the reference material, now I'm all set and ready!"
+      || !el('referencePrompt').hidden || el('message').placeholder!=='Ask about something') throw Error('Use the agreed English copy.');
+  el('jobReferences').click();
+  const check=el('referenceSources').querySelector('input');
+  check.click();
+  await wait(()=>!el('send').disabled && !check.checked, 'Exclude the discovered reference');
+  el('continueReview').click();
+  managedFixture.activateAnotherEditor();
+  await wait(()=>scans()===4 && !el('send').disabled, 'Rediscover the same assignment');
+  if (!el('linguistIntro').hidden || !el('referencePrompt').hidden) throw Error('A repeated scan must respect the job’s selections and introduction.');
+  el('jobReferences').click();
+  if (el('includedCount').textContent!=='0 of 1 included') throw Error('Keep exclusions when automatic Discovery reads the file again.');
+  el('continueReview').click();
+  managedFixture.activateAnotherEditor('Unreadable');
+  await wait(()=>scans()===5 && !el('send').disabled, 'Finish a partial reference search');
+  if (el('referencePrompt').hidden || !el('linguistIntro').hidden || !el('promptDetail').textContent.includes("couldn't load")) throw Error('Offer the empty-material path when the only source failed.');
+  el('promptSkip').click();
 
   nav('setup');
   el('signOutAccount').click();
@@ -312,7 +354,8 @@ async function testManagedPanel() {
   await wait(() => !el('startTerms').hidden && !el('continueBasic').disabled && managedFixture.requests === 2,
     'Keep the previous account’s consent separate from the new account');
   el('continueBasic').click();
-  await wait(() => scans() === 3 && !el('send').disabled && managedFixture.requests === 2,
+  await wait(() => scans() === 6 && !el('send').disabled && managedFixture.requests === 2,
     'Allow an editor-only scan without accepting AI terms');
+  if (!el('referencePrompt').hidden || !el('linguistIntro').hidden) throw Error('Basic-only sessions must not claim external reference access.');
   return 'Managed panel passed: sign-in first, one-time terms, automatic editor Discovery, persistent chat, and Basic mode.';
 }

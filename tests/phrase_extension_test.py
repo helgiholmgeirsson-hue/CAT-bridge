@@ -66,12 +66,14 @@ def fixture_model(messages, tools):
             'evidence': [{'kind': 'source', 'excerpt': 'Example source 7'}],
         }]}
     assert discovery['mode'] == 'full'
-    assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 3, 'issueCount': 2}
+    assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 4, 'sourcesIncluded': 3, 'issueCount': 2}
     assert [row['id'] for row in context['segments']] == ['1', '7']
     assert context['references'] == f'Practice brief\n{REFERENCE}'
     assert [row['id'] for row in context['catEvidence']] == ['1', '7']
     assert context['catEvidence'][0]['matches'][0]['type'] == 'TB'
     assert context['referenceEvidence'][0]['title'] == 'Style guide.docx'
+    assert 'Danish collection' not in {source['title'] for source in context['referenceEvidence']}
+    assert 'Tøj til hverdagen.' not in json.dumps(context, ensure_ascii=False)
     assert any(line == {'line': 2, 'text': REFERENCE} for line in context['referenceEvidence'][0]['passages'])
     return {'answer': 'One correction.', 'proposals': [{
         'id': '1', 'target': 'En enkel dansk tekst.',
@@ -225,6 +227,8 @@ def run_in_chromium(token):
             expect(editor.locator('#status-bar-segments')).to_have_attribute('aria-label', 'Confirmed 1 segments out of 7')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             expect(panel.locator('#referencePrompt')).to_be_visible()
+            expect(panel.locator('#linguistIntro')).to_be_hidden()
+            expect(panel.locator('#message')).to_have_attribute('placeholder', 'Ask about something')
             panel_click(panel.locator('#promptAdd'))
             panel_click(panel.locator('[data-tab="setup"]'))
             panel.locator('#token').fill(token)
@@ -244,6 +248,8 @@ def run_in_chromium(token):
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#toolTray')).to_be_hidden(timeout=12000)
             expect(panel.locator('#referencePrompt')).to_be_hidden()
+            expect(panel.locator('#linguistIntro')).to_be_visible()
+            expect(panel.locator('#introText')).to_have_text("I've read the reference material, now I'm all set and ready!")
             expect(panel.locator('#tasks')).to_be_visible()
             panel_click(panel.locator('#jobReferences'))
             panel_click(panel.locator('#outsideReferences summary').first)
@@ -256,7 +262,11 @@ def run_in_chromium(token):
             expect(panel.locator('#referenceSources')).to_contain_text('Danish collection')
             expect(panel.locator('#referenceIssueList')).to_contain_text('This build cannot search Gmail or Drive.')
             expect(panel.locator('#referenceIssueList')).to_contain_text('HTTP 403')
+            panel_click(panel.get_by_role('checkbox', name='Danish collection', exact=True))
+            expect(panel.locator('#includedCount')).to_have_text('3 of 4 included')
+            assert panel.locator('#includeAllReferences').evaluate('element => element.indeterminate')
             panel_click(panel.locator('#continueReview'))
+            expect(panel.locator('#linguistIntro')).to_be_hidden()
             panel_click(panel.locator('#previewTask'))
             expect(panel.locator('#questionTitle')).to_have_text('Accept AI processing terms')
             panel_click(panel.get_by_role('button', name='Accept and continue', exact=True))
@@ -334,6 +344,7 @@ def run_in_chromium(token):
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#confirmed')).to_have_text('3')
+            expect(panel.locator('#referencePrompt')).to_be_hidden()
             panel_click(panel.locator('#changeHistory > summary'))
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')

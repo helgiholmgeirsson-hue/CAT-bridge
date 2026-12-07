@@ -7,7 +7,7 @@
     drive: 'Google Drive', website: 'Company site'};
   const modes = ['basic', 'enhanced', 'full'];
 
-  function create({current, request, guard, event, onContextChange, editorOnly, showSources, afterThreadSelection}) {
+  function create({current, request, guard, event, onContextChange, editorOnly, showSources, afterThreadSelection, jobPreferenceKey}) {
     const $ = id => document.getElementById(id);
     const put = (id, value) => { $(id).textContent = value; };
     const node = (name, value, css) => {
@@ -25,6 +25,9 @@
     let active = null;
     let status = '';
     let sources = new Map();
+    const pasted = {id:'pasted', selectionId:'pasted', title:'Pasted reference text', kind:'pasted'};
+    let excluded = new Set();
+    let selectionStore = null;
     let seeds = new Set();
     let contact = null;
     let issues = [];
@@ -36,6 +39,110 @@
     let privateLinks = new Map();
     let serviceChoice = 'both';
     let profileHelp = false;
+
+    function loadedItems() {
+      const items = [...sources.values()];
+      if ($('references').value.trim()) items.push(pasted);
+      return items;
+    }
+
+    const included = source => mode !== 'basic' && !excluded.has(source.selectionId);
+
+    function loadSelection() {
+      const key = jobPreferenceKey?.('excludedReferences') || null;
+      if (key === selectionStore) return;
+      selectionStore = key;
+      const saved = key && localStorage.getItem(key);
+      excluded = new Set(saved ? saved.split('\n') : []);
+    }
+
+    function saveSelection() {
+      if (!selectionStore) return;
+      // Only fingerprints of excluded sources are durable. File contents stay with this attachment.
+      const fingerprints = [...excluded].filter(id => id !== pasted.selectionId);
+      if (fingerprints.length) localStorage.setItem(selectionStore, fingerprints.join('\n'));
+      else localStorage.removeItem(selectionStore);
+    }
+
+    function selectionCount() {
+      const items = loadedItems();
+      return {total: items.length, included: items.filter(included).length};
+    }
+
+    function syncChecks() {
+      const count = selectionCount();
+      const all = $('includeAllReferences');
+      $('loadedReferences').hidden = !count.total;
+      all.disabled = Boolean(active) || !count.total;
+      all.checked = count.total > 0 && count.included === count.total;
+      all.indeterminate = count.included > 0 && count.included < count.total;
+      put('includedCount', count.included + ' of ' + count.total + ' included');
+      for (const source of loadedItems()) {
+        const box = $('include-' + source.id);
+        if (box) box.checked = included(source);
+      }
+    }
+
+    function selectItems(items, checked) {
+      if (mode === 'basic' && checked) {
+        for (const source of loadedItems()) excluded.add(source.selectionId);
+        mode = 'enhanced';
+        $('discoveryMode').value = mode;
+      }
+      for (const source of items) {
+        if (checked) excluded.delete(source.selectionId);
+        else excluded.add(source.selectionId);
+      }
+      saveSelection();
+      syncChecks();
+      onContextChange();
+    }
+
+    function renderSources() {
+      const list = $('referenceSources');
+      list.replaceChildren();
+      for (const source of loadedItems()) {
+        const card = node('div', null, 'source-card');
+        const checkbox = node('input');
+        checkbox.type = 'checkbox';
+        checkbox.id = 'include-' + source.id;
+        checkbox.disabled = Boolean(active);
+        checkbox.onchange = () => guard(() => selectItems([source], checkbox.checked));
+        const row = node('div', null, 'source-line');
+        const title = node('label', source.title);
+        title.htmlFor = checkbox.id;
+        row.append(title, node('small', labels[source.kind] || 'Reference text'));
+        if (source.url) {
+          const link = node('a', 'Open source');
+          link.href = source.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          row.append(link);
+        }
+        const remove = action('×', () => {
+          const affectsReview = included(source);
+          if (source === pasted) $('references').value = '';
+          else sources.delete(source.id);
+          excluded.delete(source.selectionId);
+          saveSelection();
+          if (source.kind === 'assignment') {
+            contact = null;
+            $('referenceDraft').hidden = true;
+            $('referenceDraftText').value = '';
+          }
+          if (source.origin && ![...sources.values()].some(other => other.origin === source.origin)) seeds.delete(source.origin);
+          if (affectsReview) onContextChange();
+          status = '';
+          render();
+        });
+        remove.className = 'quiet remove-source';
+        remove.title = 'Remove ' + source.title;
+        remove.setAttribute('aria-label', remove.title);
+        card.append(checkbox, row, remove);
+        list.append(card);
+      }
+      syncChecks();
+    }
 
     function action(label, run) {
       const button = node('button', label);
@@ -123,6 +230,7 @@
 
     function render() {
       const attached = Boolean(current());
+      loadSelection();
       $('discoveryMode').value = mode;
       $('discoveryMode').disabled = !attached || Boolean(active) || editorOnly();
       $('outsideReferences').hidden = !attached || editorOnly();
@@ -134,42 +242,9 @@
       $('addReferenceLink').disabled = Boolean(active);
       $('chooseReferences').disabled = Boolean(active);
       $('chooseFolder').disabled = Boolean(active);
-      const visible = [...sources.values()];
-      put('outsideStatus', status || (visible.length ? `${visible.length} ${visible.length === 1 ? 'reference' : 'references'} ready for this job.`
-        : mode === 'full' ? 'Find references in connected sources and linked websites.' : 'Choose reference files, a folder or a link.'));
-      const list = $('referenceSources');
-      list.replaceChildren();
-      for (const source of visible) {
-        const card = node('div', null, 'source-card');
-        const row = node('div', null, 'source-line');
-        row.append(node('strong', source.title), node('small', labels[source.kind] || 'Reference'));
-        const remove = node('button', 'Remove');
-        remove.type = 'button';
-        remove.disabled = Boolean(active);
-        remove.setAttribute('aria-label', 'Remove ' + source.title);
-        remove.onclick = () => guard(() => {
-          sources.delete(source.id);
-          if (source.kind === 'assignment') {
-            contact = null;
-            $('referenceDraft').hidden = true;
-            $('referenceDraftText').value = '';
-          }
-          if (source.origin) seeds.delete(source.origin);
-          onContextChange();
-          // Source changes invalidate any earlier notice about the result count.
-          status = '';
-          render();
-        });
-        card.append(row, remove);
-        if (source.url) {
-          const link = node('a', 'Open source');
-          link.href = source.url;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          row.append(link);
-        }
-        list.append(card);
-      }
+      put('outsideStatus', status);
+      $('outsideStatus').hidden = !status;
+      renderSources();
       $('referenceIssues').hidden = !issues.length;
       $('referenceIssueList').replaceChildren(...issues.map(issue => node('li', issue)));
       $('assignmentContact').hidden = !contact || mode !== 'full';
@@ -217,6 +292,8 @@
       mode = defaultMode();
       status = '';
       sources.clear();
+      selectionStore = null;
+      excluded.clear();
       seeds.clear();
       contact = null;
       issues = [];
@@ -228,13 +305,14 @@
       $('referenceDraft').hidden = true;
       $('referenceDraftText').value = '';
       $('referenceLink').value = '';
+      $('references').value = '';
       $('referenceDrop').classList.remove('dragging');
     }
 
     function stop() { active?.abort(); }
 
-    function add(source, origin, automatic = false) {
-      if (!source?.text || !source.title) return;
+    async function add(source, origin, automatic = false) {
+      if (!source?.text?.trim() || !source.title) return;
       const url = R.sourceUrl(source.url);
       const key = source.messageId ? [source.kind,source.messageId,source.kind === 'attachment' ? source.title : ''].join('/') : url?.href || `${source.kind}\n${source.title}\n${source.text.slice(0, 180)}`;
       const existing = [...sources.values()].find(item => item.key === key);
@@ -243,9 +321,14 @@
         return;
       }
       if (existing && existing.text === source.text && existing.title === source.title && (automatic || !existing.automatic)) return;
+      const controller = active;
+      if (!controller) return;
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+      if (active !== controller || controller.signal.aborted) return;
+      const selectionId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       sourceVersion++;
       const id = existing?.id || `ref-${++sequence}`;
-      sources.set(id, {...source, id, key, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)});
+      sources.set(id, {...source, id, key, selectionId, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)});
     }
 
     async function operation(action) {
@@ -294,6 +377,7 @@
       if (!file.size || file.size > R.maxFileBytes) throw Error('Choose a PDF under 6 MB.');
       const result = await request('/read-pdf', await filePayload(file), signal);
       const text = R.cleanText(result.text);
+      if (!text) throw Error('The PDF contains no extractable reference text.');
       return {title: file.name.slice(0, 180), kind: 'file', text, links: R.textLinks(text)};
     }
 
@@ -310,8 +394,9 @@
       live();
       const emailContact=W.contact(message);
       const text=R.cleanText(message.text);
-      add({kind:'assignment',title:message.subject||file.name,text:text||message.subject,
+      await add({kind:'assignment',title:message.subject||file.name,text,
         contact:emailContact,links:[...R.textLinks(text),...(message.links||[])]},file.name);
+      live();
       issues.push(...message.issues||[]);
       for (const item of message.attachments||[]) {
         live();
@@ -319,7 +404,7 @@
           const bytes=Uint8Array.from(atob(item.content),char=>char.charCodeAt(0));
           const ref=await readFile(new File([bytes],item.name),signal);
           live();
-          add({...ref,kind:'attachment'},file.name);
+          await add({...ref,kind:'attachment'},file.name);
         } catch(error) {live();issues.push(item.name+' · '+error.message);}
       }
     }
@@ -345,7 +430,7 @@
             } else {
               const source = await readFile(file, signal);
               live();
-              add({...source, title:title.slice(-180)});
+              await add({...source, title:title.slice(-180)});
               if (source.links?.length) foundLinks = true;
             }
           } catch (error) { live(); issues.push(title.slice(-120) + ' · ' + error.message); }
@@ -379,18 +464,20 @@
       const result = await request('/discover-links', {mode: scope, links: links.slice(0, 6), locale: job.targetLang || ''}, signal);
       live();
       for (const source of result.sources || []) {
+        live();
         if (source.content) {
           try {
             const data = Uint8Array.from(atob(source.content), character => character.charCodeAt(0));
             const doc = await readFile(new File([data], source.title), signal);
             live();
-            add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined, automatic);
+            await add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined, automatic);
           } catch (error) { live(); issues.push(source.title + ' · ' + error.message); }
         } else {
           const text = R.cleanText(source.text);
-          add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined, automatic);
+          await add({...source, text, links: R.textLinks(text)}, links.length === 1 ? links[0] : undefined, automatic);
         }
       }
+      live();
       issues.push(...(result.issues || []));
     }
 
@@ -409,7 +496,8 @@
           if (!W.grants().includes('drive')) throw Error('Connect Drive in Settings to read this link.');
           const results = await W.findDrive([url.href], job, signal, file => readFile(file, signal));
           live();
-          results.sources.forEach(source => add(source, url.href));
+          for (const source of results.sources) { live(); await add(source, url.href); }
+          live();
           issues.push(...results.issues);
         } else await publicSources([url.href], job, signal, live, 'full');
       });
@@ -436,7 +524,8 @@
               issues.push('Choose the assignment thread to continue Discovery.');
               return;
             }
-            found.sources.forEach(source => add(source, undefined, true));
+            for (const source of found.sources) { live(); await add(source, undefined, true); }
+            live();
             if (found.contact) contact=found.contact;
             if (found.issue) issues.push(found.issue);
             issues.push(...(found.issues || []));
@@ -447,14 +536,15 @@
           ? 'Connect a work account to search Gmail or Drive.'
           : 'This build cannot search Gmail or Drive.');
         if (imported.length>1 && !contact) issues.push('Several imported assignment emails have reply addresses. Keep the one for this job.');
-        const linked = [...links, ...[...sources.values()].flatMap(source => source.links || [])];
+        const linked = [...links, ...[...sources.values()].filter(included).flatMap(source => source.links || [])];
         const privateFound = linked.filter(recordPrivate);
         if (grants.includes('drive') && (linked.some(W.driveLink) || !privateFound.length)) {
           update('Reading related Drive references…');
           try {
             const drive = await W.findDrive(linked, job, signal, file => readFile(file, signal));
             live();
-            drive.sources.forEach(source => add(source, undefined, true));
+            for (const source of drive.sources) { live(); await add(source, undefined, true); }
+            live();
             issues.push(...drive.issues);
           } catch (error) { live(); issues.push('Drive · ' + error.message); }
         } else if (linked.some(W.driveLink)) issues.push('Add shared Drive files with Choose files, or connect Drive when available.');
@@ -505,6 +595,7 @@
     };
     $('chooseReferences').onclick = () => $('referenceFiles').click();
     $('chooseFolder').onclick = () => $('referenceFolder').click();
+    $('includeAllReferences').onchange = e => guard(() => selectItems(loadedItems(), e.target.checked));
     for (const id of ['referenceFiles','referenceFolder']) {
       const input = $(id);
       input.onchange = () => {
@@ -532,6 +623,7 @@
     $('referenceLinkForm').onsubmit = form => { form.preventDefault(); guard(addLink); };
     $('references').oninput = () => {
       if (mode === 'basic' && $('references').value.trim()) mode = 'enhanced';
+      if (!$('references').value.trim() && excluded.delete(pasted.selectionId)) saveSelection();
       onContextChange();
       render();
     };
@@ -552,14 +644,16 @@
       event('Draft copied.');
     });
     return {render, reset, stop, full, setMode, defaultMode,
-      hasReferences: () => mode !== 'basic' && Boolean(sources.size || $('references').value.trim()),
+      selectionCount, hasReferences: () => selectionCount().included > 0,
+      referenceText: () => included(pasted) ? $('references').value : '',
       needsSelection: () => mode === 'full' && choices.length > 0,
       hasIssues: () => issues.length > 0 || searchState === 'incomplete', canDraft:()=>mode==='full' && Boolean(contact),
       draftQuery:question=>draft(false,question), sourceUrl:id=>sources.get(id)?.url,
       setDefault:value=>{if(modes.includes(value))localStorage.setItem(modeKey,value);}, mode: () => mode,
-      evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()], rows),
+      evidence: rows => mode === 'basic' ? [] : R.evidence([...sources.values()].filter(included), rows),
       referenceStatus: () => mode === 'basic' ? null : {
-        state: active ? 'running' : searchState, sourcesRead: sources.size, issueCount: issues.length,
+        state: active ? 'running' : searchState, sourcesRead: loadedItems().length,
+        sourcesIncluded: selectionCount().included, issueCount: issues.length,
       }};
   }
 

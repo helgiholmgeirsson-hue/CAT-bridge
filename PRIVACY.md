@@ -6,6 +6,8 @@ Basic Discovery reads the open Phrase job in the browser. It uses segment text, 
 
 Change history stores the target before the first CAT Bridge edit, its segment identity and confirmation state, the text needed to verify a restore, and the reason and supporting excerpts for applied suggestions. These copies stay in the browser and are scoped to the attached job and, for managed builds, the signed-in account. Use **Clear history** to remove them for the current job or clear the extension’s browser data to remove all saved originals.
 
+The browser remembers Discovery introductions and dismissed prompts for each account and job. To remember which reference files or links you excluded, it stores their fingerprints. Only included reference excerpts and included pasted instructions enter later AI review requests. Clearing the extension’s browser data removes these preferences.
+
 Enhanced reads the files, folders, and links you choose. Most local reference files are read in the browser. The connected CAT Bridge service retrieves supplied public web links and selected related pages on the same website and extracts text from PDFs. When you select an assignment email file (.eml), the service reads its message and attachments in memory. Its requests to public websites use the address you provide or a relevant link found for that job. Website requests omit your browser cookies and sign-in credentials. The service holds the material in memory while it handles the request.
 
 During Full review, the assistant can request an isolated public-name or terminology lookup. The search request contains the short public term. Relevant excerpts from cited public pages are supplied to the review.

@@ -11,6 +11,7 @@ function mockProposalWorkflow() {
     id: 'fixture', tab, frameId: 2, documentId: 'FixtureDoc',
     url: 'https://editor.memsource.com/twe/translation/job/TestProject:TestJob',
   };
+  let jobId='TestJob';
   const listeners = new Set();
   const tabEvent = {addListener() {}};
   let activeTab = tab;
@@ -21,6 +22,7 @@ function mockProposalWorkflow() {
   const backendCalls = [];
   const chatRequests = [];
   const editorCalls = [];
+  const highlighted = [];
   const qaResults = {panelOpen:true, ready:true, more:false, listed:3, issues:[
     {index:0, id:'2', message:'Sample QA warning', ignored:false},
     {index:1, id:'4', message:'Sample ignored warning', ignored:true},
@@ -101,23 +103,26 @@ function mockProposalWorkflow() {
       async sendMessage(id, message, target) {
         if (message.op === 'locatePhrase') {
           for (const listener of [...listeners]) listener({
-            ...message, op: 'phraseFrame', jobId: 'TestJob', phraseParent: true,
+            ...message, op: 'phraseFrame', jobId, phraseParent: true,
           }, frame);
           return;
         }
-        if (id !== tab.id || target.documentId !== frame.documentId || message.jobId !== 'TestJob') {
+        if (id !== tab.id || target.documentId !== frame.documentId || message.jobId !== jobId) {
           throw Error('Message was sent to the wrong editor');
         }
         editorCalls.push(message.op);
         const snapshot = {
-          demo: false, nativePhrase: true, jobId: 'TestJob', job: 'Synthetic job',
+          demo: false, nativePhrase: true, jobId, job: 'Synthetic job',
           workflow: 'MTPE', jobStatus: 'Accepted', sourceLang: 'en', targetLang: 'da',
           mounted: rows.length, expected: rows.length, jobTotal: rows.length, viewSignature: 'fixture',
           coverage: 'mounted', segments: rows.map(row => ({...row})),
         };
         if (message.op === 'snapshot') return {ok: true, value: snapshot};
         if (message.op === 'scan') return {ok:true,value:{...snapshot,coverage:'view'}};
-        if (message.op === 'reveal') return {ok:true,value:{...rows.find(row=>row.id===message.id)}};
+        if (message.op === 'reveal') {
+          if (message.highlight) highlighted.push(message.id);
+          return {ok:true,value:{...rows.find(row=>row.id===message.id)}};
+        }
         if (message.op === 'discover') return {ok: true, value: {
           snapshot: {...snapshot, coverage: 'view'}, complete: true, checked: rows.length, read: rows.length, total: rows.length,
           records: rows.map(row => ({id: row.id, source: row.source, checked: true, note: '', matches: []})),
@@ -148,13 +153,15 @@ function mockProposalWorkflow() {
       },
     },
   };
-  return {attempted, applied, confirmed, backendCalls, chatRequests, editorCalls,
+  return {attempted, applied, confirmed, backendCalls, chatRequests, editorCalls, highlighted,
     activateWebsite() {
       tab.active = false;
       activeTab = {id: 100, active: true, url: 'https://www.example.test/'};
       onActivate();
     },
-    activateAnotherEditor() {
+    activateAnotherEditor(nextJob=jobId) {
+      jobId=nextJob;
+      frame.url='https://editor.memsource.com/twe/translation/job/TestProject:'+jobId;
       tab.id++;
       frame.documentId = 'FixtureDoc' + tab.id;
       tab.active = true;
@@ -164,7 +171,7 @@ function mockProposalWorkflow() {
   };
 }
 
-async function testProposalPreview({attempted, applied, confirmed, backendCalls, chatRequests, editorCalls}) {
+async function testProposalPreview({attempted, applied, confirmed, backendCalls, chatRequests, editorCalls, highlighted}) {
   const byId = id => document.getElementById(id);
   const cards = () => [...byId('proposals').querySelectorAll('.proposal')];
   const status = () => byId('event').textContent;
@@ -231,6 +238,8 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   await expect(() => byId('question').hidden && cards().length === 1 && attempted.length === 0,
     'Show one suggestion by default after the last choice');
   await expect(() => byId('message').value === 'A separate question.', 'Keep the typed question during a menu action');
+  await expect(() => highlighted.at(-1)==='1' && !cards()[0].querySelector('.segment-context').open,
+    'Bring the suggestion into view in Phrase and collapse the duplicate source and target');
   const firstTarget=()=>cards()[0].querySelector('textarea');
   await expect(() => cards()[0].querySelector('.old').textContent === 'Original 0'
     && firstTarget().value === 'Proposed 0'
@@ -265,6 +274,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   useDraft.click();
   await expect(()=>firstTarget().value===typed,'Restore the exact translator draft');
   byId('skipSuggestion').click();
+  await expect(() => highlighted.at(-1)==='2', 'Skipping reveals the next suggestion in Phrase');
   await expect(() => cards().length===1 && firstTarget().value==='Proposed 1' && attempted.length===0,
     'Skip without losing or applying the edited suggestion');
   cards()[0].querySelector('.edit-options button').click();
