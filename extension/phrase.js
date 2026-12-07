@@ -840,7 +840,7 @@
       }
     }
 
-    async function restoreTarget(before, replacement, originalConfirmed) {
+    async function restoreTarget(before, replacement, originalConfirmed, peers=[]) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
       if (!before || typeof replacement !== 'string' || typeof originalConfirmed !== 'boolean'
         || !Core.phraseDraftable({...before, confirmed:false}, currentView(doc).jobStatus)
@@ -855,11 +855,11 @@
       requireRunning();
       if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
       if (before.target === replacement && before.confirmed === originalConfirmed) return current;
-      if (current.confirmed) current = await setConfirmation(current, false);
+      if (current.confirmed) current = await setConfirmation(current,false,peers);
       requireRunning();
       if (current.target !== replacement) current = await applyTarget(current, replacement, true);
       requireRunning();
-      return originalConfirmed ? setConfirmation(current, true) : current;
+      return originalConfirmed ? setConfirmation(current,true,peers) : current;
     }
 
     const qaPanel = () => doc.querySelector('#qa-panel.active');

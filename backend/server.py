@@ -260,7 +260,8 @@ def claude_response(body, key, timeout):
             429: 'Anthropic reported a usage or rate limit. Check API billing and limits before retrying.',
             529: 'Anthropic is temporarily overloaded. Try again shortly.',
         }
-        code = 'api_key_invalid' if error.code == 401 else 'api_http_error'
+        code = {401:'api_key_invalid', 403:'api_access_denied', 404:'api_model_unavailable',
+                429:'api_rate_limited'}.get(error.code, 'api_http_error')
         raise ProviderError(code, guidance.get(error.code, f'Anthropic returned HTTP {error.code}.')) from None
     except (OSError, ValueError):
         raise ProviderError('api_unreachable', 'The backend could not connect to Anthropic or read its response.') from None
@@ -306,7 +307,8 @@ def provider_response(body, key, timeout):
             404: 'OpenAI could not find the configured model. Check CATBRIDGE_MODEL and your project’s model access.',
             429: 'OpenAI reported a usage or rate limit. Check API billing and project limits before retrying.',
         }
-        code = 'api_key_invalid' if error.code == 401 else 'api_http_error'
+        code = {401:'api_key_invalid', 403:'api_access_denied', 404:'api_model_unavailable',
+                429:'api_rate_limited'}.get(error.code, 'api_http_error')
         raise ProviderError(code, guidance.get(error.code, f'OpenAI returned HTTP {error.code}.')) from None
     except (OSError, ValueError):
         raise ProviderError('api_unreachable', 'The backend could not connect to OpenAI or read its response.') from None

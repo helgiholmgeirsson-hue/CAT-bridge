@@ -151,6 +151,7 @@ class ManagedAPI:
         except server.ProviderError as error:
             guidance = {
                 'api_rate_limited': 'The AI provider is busy. Retry this batch shortly.',
+                'api_access_denied': 'The hosted provider denied this request. Contact the CAT Bridge service owner.',
                 'api_model_unavailable': 'The configured model is unavailable. Contact the CAT Bridge service owner.',
                 'api_key_invalid': 'The hosted provider credential needs attention from the CAT Bridge service owner.',
                 'api_key_missing': 'The service owner needs to configure the hosted AI provider.',
@@ -167,33 +168,30 @@ class ManagedAPI:
 
 
 def verify_setup_provider():
-    """Check the hosted key and model with one synthetic post-edit."""
+    """Run the release acceptance example in one provider request, using invented text only."""
+    samples = [('View the size guide', ''), ('Free returns within 30 days.', 'Gratis returnering inden for 14 dage.'),
+               ('Read more', 'Læs mere')]
+    rows = [dict(id=str(n),source=src,target=target,locked=False,confirmed=False,tagged=False)
+            for n,(src,target) in enumerate(samples,1)]
     request = server.valid_request({
-        'message': 'Post-edit this Danish target for meaning and propose a correction if needed.',
-        'mode': 'api',
-        'authorized': True,
-        'workflow': 'MTPE',
-        'reviewSegments': True,
-        'automatic': True,
-        'sourceLang': 'en',
-        'targetLang': 'da-DK',
-        'segments': [{
-            'id': '1',
-            'source': 'Your order is ready for pickup.',
-            'target': 'Din ordre er klar til levering.',
-            'locked': False,
-            'confirmed': False,
-            'tagged': False,
-        }],
+        'message':'Translate empty targets and review filled targets for necessary corrections.',
+        'mode':'api','authorized':True,'workflow':'Translation','reviewSegments':True,'automatic':True,
+        'sourceLang':'en','targetLang':'da-DK','segments':rows,
+        'jobContext':{'editor':'Phrase','status':'New','writable':True},
+        'catEvidence':[{'id':'1','note':'','matches':[{'type':'TB','score':'','source':'size guide',
+            'target':'størrelsesguide','name':'Synthetic project glossary','status':'required','matchId':'1-0'}]},
+            {'id':'2','note':'','matches':[{'type':'TM','score':'90','source':'Free returns within 14 days.',
+            'target':'Gratis returnering inden for 14 dage.','name':'Synthetic project memory','matchId':'2-0'}]}],
     })
     try:
         answer = server.ai(request)
-        proposal = next(iter(answer['proposals']), None)
-        assessed = any(item['id'] == '1' and item['decision'] == 'edit' for item in answer.get('reviews', []))
-        passed = assessed and proposal is not None and 'hent' in proposal['target'].casefold()
-        result = {'status': 'passed' if passed else 'unexpected_proposal', 'model': server.MODEL}
-        if passed:
-            result['target'] = proposal['target'][:180]
+        edits = {item['id']:item['target'] for item in answer['proposals']}
+        decisions = {item['id']:item['decision'] for item in answer.get('reviews',[])}
+        checked = {'missing_target': 'størrelsesguide' in edits.get('1','').casefold(),
+                   'source_number': '30' in edits.get('2','') and '14' not in edits.get('2',''),
+                   'correct_target_kept': decisions.get('3')=='keep' and '3' not in edits}
+        passed = set(edits)=={'1','2'} and decisions=={'1':'edit','2':'edit','3':'keep'} and all(checked.values())
+        result = {'status':'passed' if passed else 'unexpected_proposal','model':server.MODEL,'checks':checked}
     except server.ProviderError as error:
         # ProviderError contains only the application's prewritten guidance.
         result = {'status': 'provider_error', 'code': error.code, 'message': str(error)}

@@ -994,6 +994,11 @@ function readChange(key) {
   if (typeof entry?.original?.target!=='string' || !entry.last || !key.endsWith(':'+entry.original.id)) {
     throw Error('The saved original could not be read.');
   }
+  const live=snap?.segments.find(r=>r.id===entry.original.id);
+  if (!entry.original.nativeId && live?.nativeId && !live.tagged && !entry.original.tagged &&
+      live.source===entry.original.source && live.position===entry.original.position) {
+    for (const field of ['original','last']) entry[field]={...live,...entry[field],nativeId:live.nativeId};
+  }
   return entry;
 }
 
@@ -1102,7 +1107,7 @@ async function restoreOriginal(key) {
   const liveJob=()=>attached===tab && rev===revision && changeKey()===prefix;
   const get=async original=>{
     if (!liveJob()) throw Error('The attached job changed.');
-    const row=await rpc('reveal',{id:original.id,position:original.position});
+    const row=await rpc(original.nativeId?'row':'reveal',{id:original.id,position:original.position});
     if (!liveJob() || row.source!==original.source || row.position!==original.position
         || JSON.stringify(row.sourceTags)!==JSON.stringify(original.sourceTags)) throw Error('The saved original no longer matches this row.');
     return row;
@@ -1128,7 +1133,11 @@ async function restoreOriginal(key) {
           C.same(row,{...C.expectedTarget(current,row.target),confirmed:row.confirmed});
         if (!propagated) throw Error('A repeated target changed during restore.');
       }
-      await rpc('restoreTarget',{before:row,text:record.original.target,confirmed:record.original.confirmed});
+      const peers=[];
+      for (const other of records) {
+        if (row.nativeId && other.record.original.id!==row.id) peers.push(await get(other.record.original));
+      }
+      await rpc('restoreTarget',{before:row,text:record.original.target,confirmed:record.original.confirmed,peers});
       restoredTargets.add(record.original.target);
     }
     for (const item of records) {

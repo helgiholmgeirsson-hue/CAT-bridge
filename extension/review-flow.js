@@ -203,7 +203,9 @@ async function receiveReviewBatch(plan,response) {
   }
   readReviewedBatch(plan,response);
   const guided=run.mode==='each' || (run.stage==='qa' && run.mode==='batch');
-  if (run.pending.length && (!guided || !run.candidates.length)) return requestReviewBatch(run,run.instruction);
+  const pendingIds=new Set(run.pending.map(row=>row.id));
+  const pendingRepetition=run.candidates.some(edit=>C.repetitionPeers(edit.before,snap.segments).some(peer=>pendingIds.has(peer.id)));
+  if (run.pending.length && (!guided || !run.candidates.length || pendingRepetition)) return requestReviewBatch(run,run.instruction);
   if (guided) {
     proposals=run.candidates;
     proposalIndex=0;

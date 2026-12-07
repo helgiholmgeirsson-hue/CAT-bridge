@@ -83,7 +83,7 @@ async function dispatch(message) {
       case 'discoveryProgress': return phrase.discoveryProgress();
       case 'stopScan': return phrase.stop();
       case 'reveal': return phrase.reveal(message.id, message.position, message.highlight === true);
-      case 'restoreTarget': return phrase.restoreTarget(message.before, message.text, message.confirmed);
+      case 'restoreTarget': return phrase.restoreTarget(message.before,message.text,message.confirmed,message.peers);
     }
   }
   throw Error('This action requires the built-in Phrase editor layout.');

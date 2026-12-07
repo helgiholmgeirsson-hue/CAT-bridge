@@ -208,6 +208,25 @@ class PairingTests(unittest.TestCase):
             {'kind': 'qa', 'excerpt': 'Term not used'},
         ])
 
+    def test_unknown_phrase_workflow_and_termbase_precedence(self):
+        row = dict(id='1', source='Size guide', target='Guide', confirmed=False, locked=False, tagged=False)
+        matches = [dict(type=kind, source='Size guide', target='Størrelsesguide', name=name, score=score,
+                        status=status, matchId=match_id) for kind,name,score,status,match_id in
+                   [('TM','Retail memory','100','','m'), ('TB','Danish glossary','','required','t')]]
+        payload = {'message':'Review this job.', 'mode':'api','workflow':'Unknown','authorized':True,
+                   'jobContext':{'editor':'Phrase','status':'New','writable':False},'segments':[row],
+                   'catEvidence':[{'id':'1','note':'','matches':matches}]}
+        result = {'answer':'','proposals':[{'id':'1','target':'Størrelsesguide','reason':'Use the required term.',
+                  'evidence':[{'kind':'cat','excerpt':'Størrelsesguide','matchId':'t'}]}]}
+        with patch.object(server,'openai_json',return_value=result) as provider:
+            status, response = self.post('/chat',body=json.dumps(payload))
+        self.assertEqual(status,200)
+        citation=response['proposals'][0]['evidence'][0]
+        self.assertEqual((citation['resource'],citation['name'],citation['status']),('TB','Danish glossary','required'))
+        brief=provider.call_args.args[0][0]['content']
+        self.assertIn('applicable mandatory term takes precedence',brief)
+        self.assertIn('Translate eligible empty targets',brief)
+
     def test_cat_evidence_is_tied_to_its_segment(self):
         rows = [dict(id=str(n), source='Example', target='Eksempel', locked=False, confirmed=False, tagged=False)
                 for n in (1, 2)]
