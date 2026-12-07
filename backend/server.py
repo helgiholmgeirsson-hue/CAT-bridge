@@ -645,11 +645,12 @@ def ai(d):
         return {'answer': result['answer'][:20000], 'proposals': [], 'mode': 'api', 'question': question}
     allowed={s['id']:s for s in d['segments']}; out=[]; seen=set()
     qa_ids = {item.get('id') for item in (context.get('qaWarnings') or []) if isinstance(item, dict) and isinstance(item.get('id'), str)}
+    read_only_preview = (review and isinstance(job,dict) and job.get('editor')=='Phrase' and job.get('writable') is False)
     for p in result['proposals']:
         if not isinstance(p,dict) or not all(isinstance(p.get(k),str) for k in ('id','target','reason')): continue
         s=allowed.get(p['id']);
         if (guidance is None or not s or s['locked'] is not False or
-                (s['confirmed'] is not False and not (s['confirmed'] is True and p['id'] in qa_ids)) or
+                (s['confirmed'] is not False and not (s['confirmed'] is True and (p['id'] in qa_ids or read_only_preview))) or
                 (s['tagged'] is not False and not s.get('editableText')) or p['id'] in seen or p['id'] in missed or
                 not p['target'].strip() or len(p['target'])>20000 or not p['reason'].strip()): continue
         if p['target'] == s['target']:

@@ -343,7 +343,7 @@
           raw.id == null || typeof raw.source !== 'string' || typeof raw.target !== 'string')
         throw Error('Phrase did not identify a segment and its current text.');
       return {id:String(raw.display), nativeId:String(raw.id), position:raw.position,
-        source:raw.source, target:raw.target, locked:raw.locked, confirmed:raw.confirmed, readOnly:job.readOnly,
+        source:raw.source, target:raw.target, locked:raw.locked, confirmed:raw.confirmed, readOnly:raw.rowReadOnly ? true : job.readOnly,
         tagged:raw.hasTags || Core.hasTags(raw.source) || Core.hasTags(raw.target),
         sourceTags:[],targetTags:[],repetition:raw.repetition,firstRepetition:raw.firstRepetition,
         repetitionGroup:raw.group,repException:raw.exception,context:raw.context,notes:raw.notes || []};

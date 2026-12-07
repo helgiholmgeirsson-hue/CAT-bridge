@@ -209,11 +209,11 @@ class PairingTests(unittest.TestCase):
         ])
 
     def test_unknown_phrase_workflow_and_termbase_precedence(self):
-        row = dict(id='1', source='Size guide', target='Guide', confirmed=False, locked=False, tagged=False)
+        row = dict(id='1', source='Size guide', target='Guide', confirmed=True, locked=False, tagged=False)
         matches = [dict(type=kind, source='Size guide', target='Størrelsesguide', name=name, score=score,
                         status=status, matchId=match_id) for kind,name,score,status,match_id in
                    [('TM','Retail memory','100','','m'), ('TB','Danish glossary','','required','t')]]
-        payload = {'message':'Review this job.', 'mode':'api','workflow':'Unknown','authorized':True,
+        payload = {'message':'Review this job.', 'mode':'api','workflow':'Unknown','authorized':True,'reviewSegments':True,
                    'jobContext':{'editor':'Phrase','status':'New','writable':False},'segments':[row],
                    'catEvidence':[{'id':'1','note':'','matches':matches}]}
         result = {'answer':'','proposals':[{'id':'1','target':'Størrelsesguide','reason':'Use the required term.',

@@ -182,7 +182,7 @@ async function phraseStateCommand(method, args, expectedJob) {
     return segs().map((s) => {
       const m = s.model || {};
       return {
-        id: m.id, display: m.displayPosition, position: m.position,
+        id: m.id, display: m.displayPosition, position: m.position, rowReadOnly:s.readOnly===true || m.readOnly===true,
         group: m.repetitionGroupId ?? m.repetitionGroup?.id ?? null,
         exception: m.repetitionException === true || m.isRepetitionException === true,
         context: safe(() => s.getContextKey(), '') || '',
@@ -446,7 +446,7 @@ async function lookups(args) {
   const checked = () => {
     const row = getSegments().find(r => r.display === display);
     if (!old || !row || String(row.id) !== old.nativeId || row.source !== old.source ||
-        row.target !== old.target || row.confirmed !== old.confirmed || row.locked !== false ||
+        row.target !== old.target || row.confirmed !== old.confirmed || row.locked !== false || row.rowReadOnly ||
         getJob().readOnly !== false) throw Error('The segment changed in Phrase. Refresh Discovery.');
     return row;
   };

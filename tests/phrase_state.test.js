@@ -38,6 +38,9 @@ async function run() {
   assert.equal(initial.job.steps,0);
   assert.equal(initial.job.readOnly,false);
   assert.equal(initial.job.jobStatus,'NEW');
+  assert.equal(core.phraseReviewable({...await read(1),confirmed:true,readOnly:true}),true);
+  assert.equal(core.phraseConfirmable({...await read(1),confirmed:true,readOnly:true},'New'),false);
+  assert.deepEqual(core.repetitionPeers({...await read(1),score:100},[await read(2)]),[]);
   const lookup=await act('lookups',{displays:[1,2,3]});
   assert.equal(lookup.segments.length,3);
   assert.equal(lookup.segments[0].tb[0].termBase,'Project glossary');
