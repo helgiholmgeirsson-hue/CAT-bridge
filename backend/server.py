@@ -119,7 +119,7 @@ def editor_action_scope(d, context):
     scope['reviewLimitExceeded'] = controls.get('reviewLimitExceeded') is True
     context['editorControls'] = scope
     return {name: definition for name, definition in EDITOR_TOOLS.items()
-            if name != 'confirm_phrase_segments' or job.get('status') == 'Accepted'}
+            if name != 'confirm_phrase_segments' or job.get('writable', job.get('status') == 'Accepted') is True}
 
 
 def segment_number(value):
@@ -382,9 +382,9 @@ def matching_evidence(items, segment, context, guidance):
     for row in context.get('catEvidence', []):
         if row['id'] != segment['id']:
             continue
-        details.append(('note', row['note']))
+        details.append(({'type': 'note'}, row['note']))
         for match in row['matches']:
-            details.extend((match['type'], match[key]) for key in ('source', 'target'))
+            details.extend((match, match[key]) for key in ('source', 'target', 'note') if match.get(key))
     references = context.get('referenceEvidence', [])
     evidence = []
     seen = set()
@@ -397,7 +397,9 @@ def matching_evidence(items, segment, context, guidance):
         excerpt = excerpt.strip()
         if not 2 <= len(excerpt) <= 300 or (kind, excerpt) in seen:
             continue
-        resource = next((label for label, text in details if excerpt in text), None) if kind == 'cat' else None
+        candidates = [label for label, text in details if excerpt in text and
+                      (not item.get('matchId') or item['matchId'] == label.get('matchId'))] if kind == 'cat' else []
+        resource = candidates[0] if candidates and all(label == candidates[0] for label in candidates) else None
         match = next((text for text in passages.get(kind, []) if isinstance(text, str) and excerpt in text), None)
         cited = None
         if kind == 'reference':
@@ -417,7 +419,8 @@ def matching_evidence(items, segment, context, guidance):
             continue
         citation = {'kind': kind, 'excerpt': excerpt}
         if resource:
-            citation['resource'] = resource
+            citation['resource'] = resource['type']
+            citation.update({key: resource[key] for key in ('name','score','status','matchId') if resource.get(key) and (key!='score' or resource['type']=='TM')})
         if cited:
             citation.update(cited)
         elif kind == 'reference':
@@ -447,7 +450,15 @@ def cat_evidence(value, segment_ids):
                 raise ValueError('Invalid CAT match')
             if match['type'] not in ('TM', 'TB', 'NT') or len(match['score']) > 80 or any(len(match[key]) > 170 for key in ('source', 'target')):
                 raise ValueError('Invalid CAT match')
-            cleaned.append({key: match[key] for key in fields})
+            clean = {key: match[key] for key in fields}
+            for key, limit in (('name',120), ('status',80), ('note',300), ('matchId',64)):
+                if key in match:
+                    if not isinstance(match[key], str) or len(match[key]) > limit:
+                        raise ValueError('Invalid CAT match metadata')
+                    clean[key] = match[key]
+            if match.get('caseSensitive') is True:
+                clean['caseSensitive'] = True
+            cleaned.append(clean)
         evidence.append({'id': row['id'], 'note': note, 'matches': cleaned})
         seen.add(row['id'])
     return evidence
@@ -586,6 +597,8 @@ def ai(d):
         if len(json.dumps(context[k],ensure_ascii=False))>50000: raise ValueError('Context too large')
     workflow = d.get('workflow')
     guidance = WORKFLOW_GUIDANCE.get(workflow) if isinstance(workflow, str) else None
+    if workflow == 'Unknown' and (not isinstance(context['jobContext'], dict) or context['jobContext'].get('editor') != 'Phrase'):
+        guidance = None
     tools = editor_action_scope(d, context)
     system = SYSTEM + '\n\n' + (guidance or 'The assigned linguistic workflow is unknown. Limit linguistic work to questions.')
     if d.get('interactive') is True:

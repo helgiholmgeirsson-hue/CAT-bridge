@@ -5,13 +5,13 @@
   function isList(value) {
     try {
       const url = new URL(value);
-      return url.origin === new URL(home).origin && url.pathname.replace(/\/$/, '') === '/web/job2/list';
+      return url.origin === new URL(home).origin && ['/web/job2/list','/tms/job2/listManager'].includes(url.pathname.replace(/\/$/, ''));
     } catch { return false; }
   }
 
   // Runs in the web page's isolated world. Chrome serializes this function.
   function readRows() {
-    if (location.origin !== 'https://cloud.memsource.com' || !/^\/web\/job2\/list\/?$/.test(location.pathname)) {
+    if (location.origin !== 'https://cloud.memsource.com' || !['/web/job2/list','/tms/job2/listManager'].includes(location.pathname.replace(/\/$/,''))) {
       throw Error('The Phrase job list is no longer open.');
     }
     const table = document.querySelector('#job-list') || document.querySelector('table tr[id^="jobPart-"]')?.closest('table');
@@ -21,7 +21,7 @@
       const id = /^jobPart-([A-Za-z0-9]+)$/.exec(row.id)?.[1];
       const status = row.querySelector('.jlc--job-status, .jobStatus')?.textContent.trim();
       const name = row.querySelector('.jlc--file-info a.twe, .jlc--file-info a')?.textContent.trim();
-      if (id && name && status === 'Accepted') {
+      if (id && name && /^(Accepted|New|Assigned|In progress)$/i.test(status || '')) {
         jobs.push({id, name, project: row.querySelector('.jlc--project')?.textContent.trim() || ''});
       }
     }
@@ -37,7 +37,7 @@
   async function open(list, id) {
     const active = await chrome.tabs.get(list.id);
     if (!active.active || !isList(active.url) || !(await load(active)).some(item => item.id === id)) {
-      throw Error('The job list changed. Refresh it and select an accepted job.');
+      throw Error('The job list changed. Refresh it and select the intended job.');
     }
     const url = new URL('/web/job/' + encodeURIComponent(id) + '/translate', home).href;
     const tabs = await chrome.tabs.query({windowId:active.windowId});

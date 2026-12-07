@@ -4,7 +4,12 @@ if(globalThis.__catBridgeLoaded)return;globalThis.__catBridgeLoaded=true;
 const C=globalThis.CATCore;
 const demo=location.origin==='http://127.0.0.1:8765'&&location.pathname==='/demo';
 const phraseIdentity=globalThis.CATPhrase?.editorIdentity(location.href);
-const phrase=phraseIdentity?globalThis.CATPhrase.openDocument(document,location.href):null;
+async function stateCommand(method,args = {}) {
+  const result = await chrome.runtime.sendMessage({cat:true,op:'phraseStateCommand',method,args,jobId:phraseIdentity.jobId});
+  if (!result?.ok) throw Error(result?.error || 'Phrase editor state is unavailable.');
+  return result.value;
+}
+const phrase=phraseIdentity?globalThis.CATPhrase.openDocument(document,location.href,stateCommand):null;
 const demoMap={row:'.seg',id:'.num',source:'.src',target:'.tgt',locked:'[data-locked="true"]',unlocked:'[data-locked="false"]',confirmed:'[data-confirmed="true"]',unconfirmed:'[data-confirmed="false"]',workflow:'#workflow',job:'#job',sourceLang:'#sl',targetLang:'#tl',sourceFilter:'#sf',targetFilter:'#tf',clearFilter:'#clear',runQA:'#qaRun',qaIssue:'.issue',qaId:'.qa-id',qaIgnore:'.ignore',qaMore:'#qaMore',qaDone:'#qaDone',confirm:'.confirm',editor:'.tgt',cat:'#cat',filterUnconfirmed:'#unconfirmed'};
 let map=demo?demoMap:{};
 const q=(s,r=document)=>{if(!s)return null;return r.querySelector(s)};const all=(s,r=document)=>s?[...r.querySelectorAll(s)]:[];
@@ -51,7 +56,7 @@ async function dispatch(message) {
     case 'snapshot': return builtin ? phrase.snapshot() : snapshot();
     case 'qa': return builtin ? phrase.qa() : qa();
     case 'update': return builtin ? phrase.applyTarget(message.before, message.text) : update(message);
-    case 'confirm': return builtin ? phrase.confirmSegment(message.before) : confirm(message);
+    case 'confirm': return builtin ? phrase.confirmSegment(message.before,message.peers) : confirm(message);
     case 'runQA': return builtin ? phrase.runQA() : runQA();
     case 'qaMore': {
       if (builtin) return phrase.loadMoreQA();
@@ -70,6 +75,9 @@ async function dispatch(message) {
   }
   if (builtin) {
     switch (message.op) {
+      case 'row': return phrase.row(message.id, message.position);
+      case 'comments': return stateCommand('comments',{id:message.id});
+      case 'resolveComment': return stateCommand('resolveComment',{before:message.before,threadId:message.threadId});
       case 'scan': return phrase.scan();
       case 'discover': return phrase.discover(message.visitSegments !== false);
       case 'discoveryProgress': return phrase.discoveryProgress();

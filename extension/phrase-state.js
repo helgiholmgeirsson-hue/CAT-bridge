@@ -1,46 +1,10 @@
-/*
- * CAT Bridge – Phrase state bridge (MAIN world).
- *
- * Reads the Phrase editor's own state and APIs, so Discovery can collect translation memory,
- * termbase and context-note evidence without selecting rows, clicking source cells or
- * triggering machine-translation requests. The isolated content script talks to it through
- * window.postMessage; only read-only methods are exposed here.
- *
- * The adapter below is maintained in helgiholmgeirsson-hue/cat-bridge-for-claude
- * (extension/adapters/phrase-adapter.js, version 0.4.0) and copied here unchanged.
- */
-(function () {
-'use strict';
-if (window.__catBridgeStateLoaded) return;
-window.__catBridgeStateLoaded = true;
-const previousGlobal = window.CatBridgePhrase;
-
-/*
- * CAT Bridge – Phrase adapter  v0.4.0
- *
- * Runs in the MAIN world of the Phrase web editor (https://editor.memsource.com/twe/*).
- * In the extension it is a content script with "world": "MAIN" and all_frames: true,
- * because the editor is an iframe inside cloud.memsource.com.
- *
- * What is verified and what is not: docs/phrase-editor-notes.md.
- *
- * Safety rules built in:
- *   - the cursor never goes into the SOURCE; goTo() stops if it ends up there
- *   - locked segments are never written
- *   - tags are never added, removed or reordered; only text is typed or deleted around
- *     them (text may move into or out of a tag pair, as a translator would do it)
- *   - every write is checked: the text is verified in the editor before saving, the
- *     original text is put back if verification fails, and all segments are compared
- *     before and after so that side effects (repetitions, pre-translation) are reported
- *   - there is no function that completes a job or changes the job status
- *
- * Text format: source and target are exchanged in Phrase's own tag notation, as returned
- * by the editor's text model: paired tags {1>…<1}, standalone tags {1}.
- */
-(function () {
+/* Phrase editor state, scoped to one job. Chrome executes this function in the
+   attached editor frame. Page messages expose only health and read-only lookups. */
+(function (root) {
+async function phraseStateCommand(method, args, expectedJob) {
   'use strict';
-  const VERSION = '0.4.0';
-
+  try {
+  const VERSION = '0.9.3';
   class PhraseAdapterError extends Error {
     constructor(code, message, details) {
       super(message); this.name = 'PhraseAdapterError'; this.code = code;
@@ -80,7 +44,8 @@ const previousGlobal = window.CatBridgePhrase;
   }
   function ids() {
     const projectUid = storeState('services').projectUid;
-    const jobUid = get(twe().jobParts.getOpenedJobParts(), '0.uid');
+    const parts = twe().jobParts.getOpenedJobParts();
+    const jobUid = parts?.length === 1 ? parts[0].uid : null;
     if (!projectUid || !jobUid) throw new PhraseAdapterError('NO_IDS', 'Project or job id not found.');
     return { projectUid, jobUid };
   }
@@ -181,9 +146,14 @@ const previousGlobal = window.CatBridgePhrase;
     return {
       adapterVersion: VERSION,
       phraseBuild: cfg.buildVersion || null,
-      totalSegments: tt.totalSegments || all.length,
+      totalSegments: Number.isInteger(tt.totalSegments) ? tt.totalSegments : null,
       confirmedSegments: all.filter((s) => safe(() => s.is_confirmed(), false)).length,
-      readOnly: !!safe(() => storeState('readOnlyMode').isReadOnlyMode, false),
+      readOnly: safe(() => {
+        const value = storeState('readOnlyMode').isReadOnlyMode;
+        return typeof value === 'boolean' ? value : null;
+      }, null),
+      steps: Number.isInteger(cfg.projectWorkflowStepsCount) ? cfg.projectWorkflowStepsCount : null,
+      workflow: safe(() => twe().jobParts.getOpenedJobParts()[0].workflowStep.name, '') || cfg.workflowStepName || '',
       jobStatus: safe(() => storeState('jobStatus').jobStatusState, null),
       unsavedSegments: safe(() => table().getUnsavedSegments().length, null),
       settings: {
@@ -212,11 +182,14 @@ const previousGlobal = window.CatBridgePhrase;
     return segs().map((s) => {
       const m = s.model || {};
       return {
-        id: m.id, display: m.displayPosition,
+        id: m.id, display: m.displayPosition, position: m.position,
+        group: m.repetitionGroupId ?? m.repetitionGroup?.id ?? null,
+        exception: m.repetitionException === true || m.isRepetitionException === true,
+        context: safe(() => s.getContextKey(), '') || '',
         source: m.sourceText, target: safe(() => targetText(s), m.targetText),
         hasTags: !!safe(() => textModel(s).containsTags(), false),
-        confirmed: safe(() => s.is_confirmed(), false),
-        locked: isLocked(s), repetition: !!m.repetition, firstRepetition: !!m.firstRepetition,
+        confirmed: safe(() => s.is_confirmed(), null),
+        locked: isLocked(s) ? true : s.locked === false || m.locked === false ? false : null, repetition: !!m.repetition, firstRepetition: !!m.firstRepetition,
         score: m.score, origin: m.latestOrigin || m.pretranslateOrigin || null,
         notes: notesOf(m), unresolvedComments: open.get(m.id) || 0,
       };
@@ -241,10 +214,16 @@ const previousGlobal = window.CatBridgePhrase;
       tagMetadata: [],
     };
     const api = twe().webApi;
-    const tmAction = await api.getTranslationMemoryResults(projectUid, jobUid, body);
-    const tmRes = tmAction && tmAction.lastCallPromise ? await tmAction.lastCallPromise : tmAction;
-    const tbAction = await api.searchInTextByJob(projectUid, jobUid, { text: s.model.sourceText });
-    const tbRes = tbAction && tbAction.lastCallPromise ? await tbAction.lastCallPromise : tbAction;
+    const resultOf = async request => {
+      const action=await request();
+      return action?.lastCallPromise ? await action.lastCallPromise : action;
+    };
+    const [memory,terms]=await Promise.allSettled([
+      resultOf(()=>api.getTranslationMemoryResults(projectUid,jobUid,body)),
+      resultOf(()=>api.searchInTextByJob(projectUid,jobUid,{text:s.model.sourceText})),
+    ]);
+    const tmRes=memory.value, tbRes=terms.value;
+    const complete=Array.isArray(tmRes?.searchResults) && Array.isArray(tbRes?.searchResults);
     const tm = ((tmRes && tmRes.searchResults) || []).map((r) => ({
       score: r.score, grossScore: r.grossScore, subSegment: !!r.subSegment,
       source: get(r, 'source.text'), target: get(r, 'translations.0.text'),
@@ -253,26 +232,9 @@ const previousGlobal = window.CatBridgePhrase;
     }));
     const tb = ((tbRes && tbRes.searchResults) || []).map((r) => ({
       source: get(r, 'sourceTerm.text'), termBase: get(r, 'termBase.name') || null,
-      targets: (r.translationTerms || []).map((t) => ({ text: t.text, lang: t.lang, preferred: !!t.preferred, forbidden: !!t.forbidden, note: t.note || null })),
+      targets: (r.translationTerms || []).map((t) => ({ text: t.text, lang: t.lang, preferred: !!t.preferred, forbidden: !!t.forbidden, required: t.mandatory === true || t.required === true, status: t.status || null, caseSensitive: t.caseSensitive === true, note: t.note || null })),
     }));
-    return { display, tm, tb };
-  }
-
-  // Basic Discovery over the whole job, a few requests at a time.
-  async function discover(opts = {}) {
-    const list = segs().map((s) => s.model.displayPosition);
-    const o = Object.assign({}, opts, { scoreThreshold: opts.scoreThreshold != null ? opts.scoreThreshold : (getJob().settings.catScoreThreshold || 0.6) });
-    const out = new Array(list.length);
-    let next = 0, done = 0;
-    async function worker() {
-      while (next < list.length) {
-        const k = next++;
-        try { out[k] = await getResources(list[k], o); } catch (e) { out[k] = { display: list[k], error: e.code || String(e) }; }
-        done++; if (o.onProgress) o.onProgress({ done, total: list.length });
-      }
-    }
-    await Promise.all(Array.from({ length: o.concurrency || 3 }, worker));
-    return out;
+    return { display, tm, tb, complete };
   }
 
   function threadsFlat() {
@@ -289,15 +251,6 @@ const previousGlobal = window.CatBridgePhrase;
     });
     return m;
   }
-  function getComments() {
-    const byId = new Map(segs().map((s) => [s.model.id, s.model.displayPosition]));
-    return threadsFlat().filter((t) => !t.deleted).map((t) => ({
-      threadId: t.id, display: byId.get(get(t, 'references.segmentId')) || null,
-      type: t.type, state: get(t, 'status.state'), created: t.dateCreated,
-      text: get(t, 'comment.text'), replies: (t.replies || []).map((r) => ({ text: r.text, created: r.dateCreated })),
-    }));
-  }
-
   // Server view of the comments (the store above can lag behind writes made through the API).
   function conversationOut(c, byId) {
     if (!c) return null;
@@ -315,34 +268,7 @@ const previousGlobal = window.CatBridgePhrase;
     return (list || []).map((c) => conversationOut(c, byId)).filter((c) => c && !c.deleted);
   }
 
-  // ---------- comments: writes ----------
-  // These reach other people (project managers, reviewers). The caller decides when the user
-  // has approved; CAT Bridge never sends a reply or a new comment on its own.
-  function plainTarget(s) {
-    return safe(() => textModel(s).getTextModelNodes().map(raw).filter((n) => !(n.isTag && n.isTag())).map((n) => n.getText()).join(''), '');
-  }
-  async function addComment(display, text) {
-    if (!text || typeof text !== 'string') throw new PhraseAdapterError('BAD_INPUT', 'Comment text is required.');
-    installNetWatch();
-    const s = seg(display);
-    const { jobUid } = ids();
-    const res = await twe().webApi.createConversations({ items: [{
-      comment: { text }, jobPart: { uid: jobUid },
-      references: { commentedText: plainTarget(s), transGroupId: Number(String(s.model.id).split(':').pop()), segmentId: s.model.id },
-    }] });
-    const id = get(res, 'conversations.0.id');
-    if (!id) throw new PhraseAdapterError('COMMENT_FAILED', 'Phrase did not confirm the new comment.');
-    return waitForThread(id, () => true, 'COMMENT_UNCONFIRMED');
-  }
-  async function replyToComment(threadId, text) {
-    if (!text || typeof text !== 'string') throw new PhraseAdapterError('BAD_INPUT', 'Reply text is required.');
-    installNetWatch();
-    const res = await twe().webApi.addCommentV3(ids().jobUid, threadId, { text });
-    if (!res || !res.id) throw new PhraseAdapterError('REPLY_FAILED', 'Phrase did not confirm the reply.');
-    return { threadId, commentId: res.id };
-  }
   async function setCommentResolved(threadId, resolved) {
-    installNetWatch();
     const want = resolved ? 'resolved' : 'unresolved';
     const res = await twe().webApi.updateConversations({ items: [{ correlation: null, jobPart: { uid: ids().jobUid }, conversation: { id: threadId }, status: want }] });
     const c = (get(res, 'conversations') || []).find((x) => x.id === threadId);
@@ -378,52 +304,13 @@ const previousGlobal = window.CatBridgePhrase;
     return true;
   }
 
-  // ---------- write guard ----------
-  // Shared on window so that a re-injected adapter keeps reading the same log.
-  const net = window.__cbNetLog || (window.__cbNetLog = []);
-  const pathOf = (u) => String(u || '').replace(/^https?:\/\/[^/]+/, '').split('?')[0];
-  function log(entry) { net.push(entry); if (net.length > 5000) net.splice(0, net.length - 5000); }
-  function installNetWatch() {
-    if (window.__cbNetWatch) return;
-    const f = window.fetch;
-    window.fetch = async function (input, init) {
-      const m = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-      const u = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
-      let res;
-      try { res = await f.apply(this, arguments); return res; } finally {
-        if (m !== 'GET') log({ t: Date.now(), via: 'fetch', m, path: pathOf(u), status: res ? res.status : 0 });
-      }
-    };
-    const X = XMLHttpRequest.prototype, open = X.open, send = X.send;
-    X.open = function (m, u) { this.__cb = { m: String(m || 'GET').toUpperCase(), u }; return open.apply(this, arguments); };
-    X.send = function () {
-      const c = this.__cb;
-      if (c && c.m !== 'GET') this.addEventListener('loadend', () => log({ t: Date.now(), via: 'xhr', m: c.m, path: pathOf(c.u), status: this.status }));
-      return send.apply(this, arguments);
-    };
-    window.__cbNetWatch = true;
-  }
-  // POST calls that do not change job content (lookups the editor makes when a segment is
-  // opened, polling, spell check, QA runs, analytics).
-  // translateWithMachineTranslation reads an MT suggestion but may count against the MT quota.
-  const READ_ONLY_CALLS = /transMemories\/searchSegment|termBases\/searchInTextByJob|translateNonTranslatables|translateWithMachineTranslation|conversations\/find|jobs\/updates|mentions\/users|notifications\/count|\/log\.json|\/events?\b|spellCheck|suggestions|qualityAssurances\/run|runQa/;
-  function writesSince(k) { return net.slice(k).filter((x) => !READ_ONLY_CALLS.test(x.path)); }
-  function netMark() { return net.length; }
-
-  async function hash(s) {
-    const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s || ''));
-    return [...new Uint8Array(b)].slice(0, 8).map((x) => x.toString(16).padStart(2, '0')).join('');
-  }
-  async function snapshot() {
-    const out = [];
-    for (const s of segs()) {
-      out.push({ display: s.model.displayPosition, level: s.level, locked: isLocked(s), target: await hash(safe(() => targetText(s), s.model.targetText)) });
-    }
-    return out;
+  function snapshot() {
+    return segs().map(s=>({display:s.model.displayPosition,level:s.level,
+      confirmed:safe(()=>s.is_confirmed(),null),locked:isLocked(s),target:safe(()=>targetText(s),s.model.targetText)}));
   }
   function diffSnapshots(a, b) {
     const A = new Map(a.map((x) => [x.display, x]));
-    return b.filter((x) => { const y = A.get(x.display); return !y || y.level !== x.level || y.target !== x.target || y.locked !== x.locked; })
+    return b.filter((x) => { const y = A.get(x.display); return !y || y.level !== x.level || y.confirmed !== x.confirmed || y.target !== x.target || y.locked !== x.locked; })
       .map((x) => { const y = A.get(x.display) || {}; return { display: x.display, levelChanged: y.level !== x.level, textChanged: y.target !== x.target, lockChanged: y.locked !== x.locked }; });
   }
 
@@ -433,12 +320,13 @@ const previousGlobal = window.CatBridgePhrase;
   // Phrase holds something else, nothing is written.
   async function applyEdit({ display, expected, desired, save = true }) {
     if (typeof desired !== 'string') throw new PhraseAdapterError('BAD_INPUT', 'desired must be a string in tag notation.');
-    installNetWatch();
     const s = seg(display);
     if (isLocked(s)) throw new PhraseAdapterError('LOCKED', 'Segment is locked.');
-    const before = await snapshot();
+    const before = snapshot();
+    checked();
     const wasEmpty = safe(() => targetText(s), '') === '';
     await goTo(display);
+    if (isLocked(s) || getJob().readOnly !== false || s.is_confirmed() !== old.confirmed) throw Error('Phrase access changed. Refresh Discovery.');
     const tm = textModel(s);
     const current = tm.getText();
     const prefilled = wasEmpty && current !== ''; // Phrase pre-translated on jump
@@ -455,85 +343,45 @@ const previousGlobal = window.CatBridgePhrase;
       if (prefilled) await restoreText(s, '');
       throw e;
     }
-    applyPlan(s, edits);
-    await sleep(150);
-    const after = tm.getText();
-    if (after !== desired) {
+    let completed=false;
+    try { applyPlan(s,edits); await sleep(150); completed=tm.getText()===desired; }
+    catch { /* Restore the exact target if applying multiple text runs stopped midway. */ }
+    if (!completed) {
       const back = prefilled ? '' : current;
       const restored = await restoreText(s, back);
       throw new PhraseAdapterError(restored ? 'VERIFY_FAILED' : 'VERIFY_FAILED_NOT_RESTORED',
         restored ? 'Phrase did not end up with the approved text; the original text was put back.'
                  : 'Phrase did not end up with the approved text and the original could not be put back. Do not leave the segment; reload the editor.',
-        { desired, got: after });
+        { desired, got: tm.getText() });
     }
-    const k = net.length;
     if (save) { await table().saveCurrentSegment(); await sleep(1200); }
-    const saved = net.slice(k).some((x) => /updateSegments/.test(x.path) && x.status >= 200 && x.status < 300);
-    const affected = diffSnapshots(before, await snapshot());
-    const sameSource = new Set(segs().filter((x) => x.model.sourceText === s.model.sourceText).map((x) => x.model.displayPosition));
-    const unexpected = affected.filter((x) => !sameSource.has(x.display));
+    const saved = save && getJob().unsavedSegments === 0 && targetText(s) === desired;
+    const affected = diffSnapshots(before, snapshot());
+    const unexpected = affected.filter(change=>change.display!==display);
     return { display, changed: true, edits, saved, prefilled, affected, unexpected };
   }
 
   // Toggle confirmation through the row icon, as a user would. Returns which segments
   // changed (repetitions may follow when confirmRepetitions is on).
   async function setConfirmed(display, confirmed) {
-    installNetWatch();
     const s = seg(display);
     if (isLocked(s)) throw new PhraseAdapterError('LOCKED', 'Segment is locked.');
     if (safe(() => s.is_confirmed(), false) === confirmed) return { display, changed: [] };
-    const before = await snapshot();
+    const before = snapshot();
+    checked();
     await goTo(display);
+    checked();
+    verifyRepetitions();
     const row = document.querySelector('#segment-position-' + s.model.position + ' .twe_confirm_icon button');
-    if (!row) throw new PhraseAdapterError('NO_ROW', 'Confirmation icon not rendered.');
+    if (!row || row.disabled || row.getAttribute('aria-disabled')==='true')
+      throw new PhraseAdapterError('NO_ROW','Phrase has no active confirmation control for this segment.');
     row.click();
     const t0 = Date.now();
     while (Date.now() - t0 < 20000 && safe(() => s.is_confirmed(), null) !== confirmed) await sleep(100);
     await sleep(800);
-    const after = await snapshot();
+    const after = snapshot();
     if (safe(() => s.is_confirmed(), null) !== confirmed) throw new PhraseAdapterError('CONFIRM_FAILED', 'Phrase did not change the confirmation.');
     return { display, changed: diffSnapshots(before, after) };
-  }
-
-  // ---------- QA ----------
-  function sideButton(label) {
-    return [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label && b.getBoundingClientRect().left > window.innerWidth - 90);
-  }
-  async function runQA(opts = {}) {
-    if (!document.querySelector('.qa-panel-body')) {
-      const b = sideButton('QA'); if (!b) throw new PhraseAdapterError('NO_QA', 'QA panel button not found.');
-      b.click(); await sleep(700);
-    }
-    const run = [...document.querySelectorAll('.qa-panel-body button, .tab-pane button')].find((b) => b.textContent.trim() === 'Run all checks');
-    if (!run) throw new PhraseAdapterError('NO_QA_RUN', 'Run all checks not found.');
-    run.click(); await sleep(500);
-    const qa = () => storeState('qa'); const t0 = Date.now();
-    while ((qa().isQARunInProgress || qa().isQARunBatchInProgress) && Date.now() - t0 < (opts.timeoutMs || 60000)) await sleep(250);
-    await sleep(600);
-    return readQA();
-  }
-  function readQA() {
-    const byId = new Map(segs().map((s) => [s.model.id, s.model.displayPosition]));
-    return [...document.querySelectorAll('.qa-panel-table .qa-row')].map((r) => {
-      const icon = r.querySelector('[data-qa-ignore-state]');
-      return {
-        segmentId: r.getAttribute('data-id'), row: r.getAttribute('seq-no'),
-        display: byId.get(r.getAttribute('data-id')) || null,
-        type: ((r.querySelector('.type-column') || {}).textContent || '').trim(),
-        info: ((r.querySelector('.info-column') || {}).textContent || '').trim(),
-        ignored: icon ? icon.getAttribute('data-qa-ignore-state') === 'is-ignored' : null,
-      };
-    });
-  }
-  async function setIgnored(row, ignored) {
-    const el = document.querySelector('.qa-panel-table .qa-row[seq-no="' + row + '"] [data-qa-ignore-state]');
-    if (!el) throw new PhraseAdapterError('NO_QA_ROW', 'QA row not found: ' + row);
-    if ((el.getAttribute('data-qa-ignore-state') === 'is-ignored') === ignored) return false;
-    el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    await sleep(1200);
-    const now = document.querySelector('.qa-panel-table .qa-row[seq-no="' + row + '"] [data-qa-ignore-state]');
-    if (!now || (now.getAttribute('data-qa-ignore-state') === 'is-ignored') !== ignored) throw new PhraseAdapterError('IGNORE_FAILED', 'Ignore state did not change.');
-    return true;
   }
 
   function health() {
@@ -549,18 +397,6 @@ const previousGlobal = window.CatBridgePhrase;
     return c;
   }
 
-  window.CatBridgePhrase = Object.freeze({
-    VERSION, PhraseAdapterError, health, getJob, getSegments, getResources, discover,
-    getComments, fetchComments, goTo, snapshot, diffSnapshots, installNetWatch, netMark, writesSince,
-    applyEdit, setConfirmed, runQA, readQA, setIgnored, addComment, replyToComment, setCommentResolved,
-    _internal: Object.freeze({ modelTokens, textTokens, planEdits, tagStrings, sourceTags }),
-  });
-})();
-
-// Keep the adapter private to this bridge; restore any global a development build defined.
-const A = window.CatBridgePhrase;
-if (previousGlobal) window.CatBridgePhrase = previousGlobal; else delete window.CatBridgePhrase;
-
 const TAGS = /\{[^{}<>\s]{1,12}[>}]|<[^{}<>\s]{1,12}\}/g;
 const plain = (text) => String(text || '').replace(TAGS, '');
 
@@ -568,8 +404,8 @@ const plain = (text) => String(text || '').replace(TAGS, '');
 async function lookups(args) {
   const wanted = Array.isArray(args && args.displays)
     ? args.displays.filter((value) => Number.isInteger(value) && value > 0).slice(0, 50) : [];
-  const segments = new Map(A.getSegments().map((segment) => [segment.display, segment]));
-  const threshold = A.getJob().settings.catScoreThreshold || 0.6;
+  const segments = new Map(getSegments().map((segment) => [segment.display, segment]));
+  const threshold = getJob().settings.catScoreThreshold || 0.6;
   const out = new Array(wanted.length);
   let next = 0;
   async function worker() {
@@ -579,9 +415,9 @@ async function lookups(args) {
       const segment = segments.get(display);
       if (!segment) { out[k] = { display, error: 'NO_SEGMENT' }; continue; }
       try {
-        const found = await A.getResources(display, { scoreThreshold: threshold });
+        const found = await getResources(display, { scoreThreshold: threshold });
         out[k] = {
-          display, plainSource: plain(segment.source), notes: segment.notes, locked: segment.locked,
+          display, complete:found.complete, plainSource: plain(segment.source), notes: segment.notes, locked: segment.locked,
           tm: found.tm.map((match) => ({ score: match.score, source: plain(match.source), target: plain(match.target), memory: match.memory })),
           tb: found.tb,
         };
@@ -594,18 +430,82 @@ async function lookups(args) {
   return { segments: out };
 }
 
-const METHODS = { health: () => A.health(), lookups };
+  if (method === 'health') return health();
+  const identity = ids();
+  if (identity.jobUid !== expectedJob) throw Error('The active Phrase job changed. Reattach the intended job.');
+  if (method === 'lookups') return lookups(args);
+  if (method === 'snapshot') return {job: getJob(), rows: getSegments()};
+  const job = getJob();
+  const display = Number(args?.before?.id || args?.id);
+  if (!Number.isSafeInteger(display) || display < 1) throw Error('Choose a specific segment.');
+  if (method === 'comments') return (await fetchComments()).filter(t => t.display === display && t.state !== 'resolved');
+  if (job.readOnly !== false) throw Error('Phrase has not granted write access to this job.');
+  if (job.unsavedSegments !== 0) throw Error('Finish your active edit in Phrase, then retry.');
+  const native = seg(display);
+  const old = args.before;
+  const checked = () => {
+    const row = getSegments().find(r => r.display === display);
+    if (!old || !row || String(row.id) !== old.nativeId || row.source !== old.source ||
+        row.target !== old.target || row.confirmed !== old.confirmed || row.locked !== false ||
+        getJob().readOnly !== false) throw Error('The segment changed in Phrase. Refresh Discovery.');
+    return row;
+  };
+  function verifyRepetitions() {
+    const row=checked();
+    if (getJob().settings.autoPropagateRepetitions===false || row.exception ||
+        !(row.repetition || row.firstRepetition || row.group!=null)) return;
+    if (getJob().totalSegments!==getSegments().length) throw Error('Load all repetitions before confirming.');
+    for (const other of getSegments()) {
+      if (other.display===display || other.exception) continue;
+      const peer=row.group!=null && other.group!=null ? row.group===other.group :
+        (other.repetition || other.firstRepetition) && other.source===row.source;
+      if (!peer) continue;
+      const approved=(args.peers || []).find(p=>p.nativeId===String(other.id));
+      if (!approved || other.target!==approved.target || other.source!==approved.source ||
+          other.confirmed!==approved.confirmed || other.locked!==false || row.context!==other.context ||
+          JSON.stringify(row.notes)!==JSON.stringify(other.notes) || other.confirmed && other.target!==row.target)
+        throw Error('A repetition is outside the chosen scope or changed in Phrase. Refresh Discovery.');
+    }
+  }
+  if (method === 'resolveComment') {
+    checked();
+    const thread = (await fetchComments()).find(t => t.display === display && t.threadId === args.threadId && t.state !== 'resolved');
+    if (!thread) throw Error('The selected comment changed. Open the thread again.');
+    checked();
+    return setCommentResolved(thread.threadId, true);
+  }
+  if (method !== 'update' && method !== 'confirm') throw Error('Unsupported Phrase action.');
+  checked();
+  if (method === 'update') {
+    if (old.confirmed !== false || typeof args.text !== 'string' || args.text.length > 20000)
+      throw Error('Choose an unconfirmed target.');
+    const result = await applyEdit({display, expected: old.target, desired: args.text});
+    if (result.unexpected.length || targetText(native) !== args.text || getJob().unsavedSegments !== 0)
+      throw Error('Phrase could not verify the saved edit and its effects. Refresh Discovery.');
+  } else {
+    if (typeof args.confirmed !== 'boolean') throw Error('Choose a confirmation state.');
+    verifyRepetitions();
+    const confirmation=await setConfirmed(display, args.confirmed);
+    const permitted=new Set([display,...(args.peers || []).map(p=>Number(p.id))]);
+    if (confirmation.changed.some(change=>!permitted.has(change.display))) throw Error('An unexpected segment changed. Refresh Discovery before continuing.');
+  }
+  return getSegments().find(row => row.display === display);
+  } catch (error) { return {adapterError:String(error?.message || error)}; }
+}
 
-window.addEventListener('message', (event) => {
-  const data = event.data;
-  if (event.source !== window || !data || data.catBridgeState !== 'request' || typeof data.id !== 'string') return;
-  const reply = (payload) => window.postMessage(Object.assign({ catBridgeState: 'response', id: data.id }, payload), location.origin);
-  const run = Object.prototype.hasOwnProperty.call(METHODS, data.method) ? METHODS[data.method] : null;
-  if (!run) { reply({ ok: false, error: 'Unknown Phrase state method.' }); return; }
-  Promise.resolve().then(() => run(data.args)).then(
-    (value) => reply({ ok: true, value }),
-    (error) => reply({ ok: false, error: String((error && error.message) || error) }),
-  );
+if (typeof document === 'undefined') {
+  root.phraseStateCommand = phraseStateCommand;
+  return;
+}
+if (document.documentElement.dataset.catBridgeState === 'ready') return;
+const jobKey = location.pathname.match(/\/([^/:]+)$/)?.[1] || location.pathname.split(':').pop().replace(/\/$/,'');
+window.addEventListener('message', event => {
+  const d = event.data;
+  if (event.source !== window || event.origin !== location.origin || d?.catBridgeState !== 'request' ||
+      typeof d.id !== 'string' || !['health','lookups'].includes(d.method)) return;
+  const reply = data => window.postMessage({catBridgeState:'response', id:d.id, ...data}, location.origin);
+  phraseStateCommand(d.method, d.args, jobKey).then(value => reply(value?.adapterError ? {ok:false,error:value.adapterError} : {ok:true,value}),
+    err => reply({ok:false,error:String(err.message || err)}));
 });
 document.documentElement.dataset.catBridgeState = 'ready';
-})();
+})(globalThis);

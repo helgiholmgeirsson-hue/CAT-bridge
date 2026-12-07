@@ -148,8 +148,16 @@ class ManagedAPI:
             if data.get('mode') != 'api':
                 raise ValueError('Choose an AI task in CAT Bridge.')
             return reply('200 OK', server.ai(data))
-        except server.ProviderError:
-            return reply('502 Bad Gateway', {'error': 'The managed AI provider is unavailable. Try again shortly.'})
+        except server.ProviderError as error:
+            guidance = {
+                'api_rate_limited': 'The AI provider is busy. Retry this batch shortly.',
+                'api_model_unavailable': 'The configured model is unavailable. Contact the CAT Bridge service owner.',
+                'api_key_invalid': 'The hosted provider credential needs attention from the CAT Bridge service owner.',
+                'api_key_missing': 'The service owner needs to configure the hosted AI provider.',
+                'api_response_invalid': 'The provider returned an incomplete review. Retry this batch.',
+            }
+            return reply('502 Bad Gateway', {'code': error.code, 'error': guidance.get(error.code,
+                'The managed AI provider could not finish this request. Retry this batch.')})
         except (ValueError, TypeError, UnicodeError) as error:
             return reply('400 Bad Request', {'error': str(error)[:250]})
         except Exception:

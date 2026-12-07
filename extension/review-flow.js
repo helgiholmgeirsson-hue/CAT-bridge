@@ -89,7 +89,8 @@ function showStage(run,status,detail='') {
 }
 
 async function startJobReview(message,rows,qa=null,existing=null) {
-  const run=existing || newReview($('editReviewMode').value);
+  const mode=snap.readOnly===false || rows.some(draftable) ? $('editReviewMode').value : 'each';
+  const run=existing || newReview(mode);
   reviewRun=run;
   if (!reviewCurrent(run)) return;
   setQuestion(null);
@@ -154,7 +155,7 @@ function readReviewedBatch(plan,response) {
       edit.qaIssue=plan.qaReview.baseline.issues.find(issue=>issue.id===row.id && substantiveQA(issue));
       if (!edit.qaIssue) {run.held.set(row.id,'Check the current warning in Phrase.');continue;}
     }
-    const issue=proposalIssue(edit);
+    const issue=proposalIssue(edit,true);
     if (issue) {run.held.set(row.id,issue);continue;}
     run.candidates.push(edit);
   }
@@ -254,6 +255,11 @@ async function afterReview(run) {
       return;
     }
     const open=run.held.size || snap.segments.some(row=>row.confirmed!==true);
+    if (!run.written && !run.held.size) {
+      run.stage='awaitingQA';
+      showStage(run,'No changes needed',run.total ? 'The reviewed targets can stay as they are.' : 'No unconfirmed, unlocked targets in this view.');
+      return;
+    }
     showStage(run,open?'Needs review':'Segment review finished',
       open?'Some targets are still open. You can inspect them or run Phrase QA.':'The reviewed targets have been checked in Phrase.');
     run.stage='awaitingQA';
@@ -410,7 +416,7 @@ async function finishHandoff(run,qa) {
 
 function checkHandoff(run,view) {
   if (!run.finalTargets || !view || run.status!=='Ready for your review') return false;
-  if (view.viewSignature===run.view && view.jobStatus==='Accepted'
+  if (view.viewSignature===run.view
     && view.jobTotal===run.finalTargets.size && view.expected===run.finalTargets.size
     && (view.coverage!=='view' || view.segments.length===run.finalTargets.size)
     && view.segments.every(row=>C.same(row,run.finalTargets.get(row.id)))) return false;

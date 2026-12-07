@@ -1,10 +1,16 @@
 /* No browser or network authority here. Shared, testable validation. */
 (function(root){
   const fields=['row','id','source','target','locked','unlocked','confirmed','unconfirmed','workflow','job','sourceLang','targetLang','sourceFilter','targetFilter','clearFilter','runQA','qaIssue','qaId','qaIgnore','qaMore','qaDone','confirm','editor','cat','next','first','filterUnconfirmed'];
-  function same(a,b){return Boolean(a&&b&&a.id===b.id&&a.source===b.source&&a.target===b.target&&a.locked===b.locked&&a.confirmed===b.confirmed&&a.tagged===b.tagged&&a.position===b.position&&a.readOnly===b.readOnly&&JSON.stringify(a.sourceTags)===JSON.stringify(b.sourceTags)&&JSON.stringify(a.targetTags)===JSON.stringify(b.targetTags));}
+  function same(a,b){return Boolean(a&&b&&a.id===b.id&&a.nativeId===b.nativeId&&a.source===b.source&&a.target===b.target&&a.locked===b.locked&&a.confirmed===b.confirmed&&a.tagged===b.tagged&&a.position===b.position&&a.readOnly===b.readOnly&&JSON.stringify(a.sourceTags)===JSON.stringify(b.sourceTags)&&JSON.stringify(a.targetTags)===JSON.stringify(b.targetTags));}
   function hasTags(t){return /<\/?[a-z][^>]*>|\{\d+[^}]*\}|\{[^}]+\}|\[\[.+?\]\]|%\d*\$?[sdif]|%[A-Z_]+%|\$\{[^}]+\}/i.test(t||'');}
-  function validateReplacement(text) {
+  const modelTag = /\{\d+(?:>|\})|<\d+\}/g;
+  const tagSequence = text => String(text).match(modelTag) || [];
+  const sameTags = (a,b) => JSON.stringify(tagSequence(a)) === JSON.stringify(tagSequence(b));
+  function validateReplacement(text, row) {
     if (typeof text !== 'string' || !text.trim() || text.length > 20000) throw Error('Invalid replacement.');
+    if (row?.nativeId && row.tagged && sameTags(row.target,text)) {
+      text = text.replace(modelTag, '');
+    }
     if (hasTags(text) || /<\d+\}/.test(text)) throw Error('Replacement contains an inline tag or placeholder.');
   }
   function changeRange(original, target) {
@@ -18,6 +24,10 @@
       insert: newChars.slice(left, newChars.length - right).join('')};
   }
   function protectedText(row) {
+    if (row.nativeId && row.tagged) {
+      return !tagSequence(row.source).length || !sameTags(row.source,row.target) ||
+        [row.source,row.target].some(text => hasTags(text.replace(modelTag,'')));
+    }
     if (!row.tagged) return hasTags(row.source) || hasTags(row.target);
     const source = row.sourceTags, target = row.targetTags;
     if (!Array.isArray(source) || !Array.isArray(target) || !source.length || source.length !== target.length
@@ -27,6 +37,10 @@
   }
   function expectedTarget(row, target) {
     if (protectedText(row)) throw Error('Review the inline tags or placeholders in Phrase.');
+    if (row.nativeId) {
+      if (!sameTags(row.target,target)) throw Error('Keep each Phrase tag in its original order.');
+      return {...row,target};
+    }
     const change = changeRange(row.target, target);
     if (!row.targetTags?.length || row.target === target) return {...row, target};
     const delta = target.length - row.target.length;
@@ -40,14 +54,24 @@
   function checkUpdate(before, now, text) {
     if (!same(before, now)) throw Error('Segment changed or no longer available. Refresh before editing.');
     if (now.locked !== false || now.confirmed !== false) throw Error('Choose an unlocked, unconfirmed segment.');
-    validateReplacement(text);
+    validateReplacement(text, now);
     expectedTarget(now, text);
     if (!now.source.trim()) throw Error('Empty source.');
     return true;
   }
   function phraseEditable(row, jobStatus) {
-    return jobStatus === 'Accepted' && row?.readOnly === false && row.locked === false
+    return (row?.nativeId || jobStatus === 'Accepted') && row?.readOnly === false && row.locked === false
       && row.confirmed === false;
+  }
+  function phraseReviewable(row) {
+    return Boolean(row && row.locked === false && row.confirmed === false && row.source.trim());
+  }
+  function repetitionPeers(row, rows) {
+    if (!row.nativeId || (!row.repetition && !row.firstRepetition && !row.repetitionGroup) || row.repException) return [];
+    return rows.filter(other => other.id !== row.id && other.nativeId && !other.repException &&
+      (row.repetitionGroup != null && other.repetitionGroup != null
+        ? row.repetitionGroup === other.repetitionGroup
+        : (other.repetition || other.firstRepetition) && other.source === row.source));
   }
   function phraseDraftable(row, jobStatus) {
     return phraseEditable(row, jobStatus) && !protectedText(row) && Boolean(row.source.trim());
@@ -58,5 +82,5 @@
   function checkConfirm(now){if(!now||now.locked!==false||now.confirmed!==false||!now.target.trim()||now.tagged||hasTags(now.source)||hasTags(now.target))throw Error('Segment is locked, confirmed, empty, tagged, or status is unknown.');}
   function workflow(t){if(/\b(mtpe|mt post[- ]?edit(?:ing)?|machine translation post[- ]?editing|post[- ]?editing)\b/i.test(t))return 'MTPE';if(/\b(revision|review|proofreading)\b/i.test(t))return 'Revision';if(/\btranslation\b/i.test(t))return 'Translation';return 'Unknown';}
   function allowedURL(s){try{const u=new URL(s);return (u.protocol==='https:'&&/(^|\.)(phrase\.com|memsource\.com)$/i.test(u.hostname))||(u.origin==='http://127.0.0.1:8765'&&u.pathname==='/demo');}catch{return false;}}
-  const api={fields,same,hasTags,changeRange,expectedTarget,protectedText,validateReplacement,checkUpdate,phraseDraftable,phraseConfirmable,checkConfirm,workflow,allowedURL}; if(typeof module!=='undefined')module.exports=api;else root.CATCore=api;
+  const api={fields,same,hasTags,changeRange,expectedTarget,protectedText,validateReplacement,checkUpdate,phraseReviewable,repetitionPeers,phraseDraftable,phraseConfirmable,checkConfirm,workflow,allowedURL}; if(typeof module!=='undefined')module.exports=api;else root.CATCore=api;
 })(globalThis);

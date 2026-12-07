@@ -40,7 +40,7 @@
     const parts = name.match(/-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z0-9_-]+)\.mxliff$/i);
     const step = parts?.[3]?.toUpperCase();
     const workflowLabel = doc.querySelector('#navbar-header-container .wf-chip')?.textContent.trim() ?? '';
-    const inferredWorkflow = step === 'MTP' ? 'MTPE' : /^R\d*$/.test(step ?? '') ? 'Revision' : 'Unknown';
+    const inferredWorkflow = step === 'T' ? 'Translation' : /^(MTP|MTPE)$/.test(step ?? '') ? 'MTPE' : /^R\d*$/.test(step ?? '') ? 'Revision' : 'Unknown';
     const workflow = workflowLabel ? Core.workflow(workflowLabel) : inferredWorkflow;
     const locale = (id, fallback) => {
       const label = doc.getElementById(id)?.getAttribute('placeholder') ?? '';
@@ -190,13 +190,6 @@
     activateCell(editor, editor.closest('.twe_target'));
   }
 
-  function activateSource(row) {
-    const source = row.querySelector('.text-area-source-container');
-    const editor = source?.querySelector('.te_text_container');
-    if (!editor) throw Error('Phrase did not expose a source cell.');
-    activateCell(editor, source);
-  }
-
   function catResults(panel) {
     const table = panel.querySelector('.twe_cat_table');
     const rows = [...panel.querySelectorAll(catResultsSelector)];
@@ -322,7 +315,7 @@
     }));
   }
 
-  function openDocument(doc, url) {
+  function openDocument(doc, url, nativeCommand) {
     const identity = editorIdentity(url);
     if (!identity) throw Error('Unsupported Phrase editor URL.');
     let scanning = false;
@@ -345,10 +338,57 @@
       };
     }
 
+    function nativeRow(raw, job) {
+      if (!Number.isSafeInteger(raw.display) || !Number.isSafeInteger(raw.position) ||
+          raw.id == null || typeof raw.source !== 'string' || typeof raw.target !== 'string')
+        throw Error('Phrase did not identify a segment and its current text.');
+      return {id:String(raw.display), nativeId:String(raw.id), position:raw.position,
+        source:raw.source, target:raw.target, locked:raw.locked, confirmed:raw.confirmed, readOnly:job.readOnly,
+        tagged:raw.hasTags || Core.hasTags(raw.source) || Core.hasTags(raw.target),
+        sourceTags:[],targetTags:[],repetition:raw.repetition,firstRepetition:raw.firstRepetition,
+        repetitionGroup:raw.group,repException:raw.exception,context:raw.context,notes:raw.notes || []};
+    }
+    function safeDom(rows) {
+      return nativeCommand ? rows.map(row => ({...row,readOnly:null})) : rows;
+    }
+    async function stateView(view) {
+      if (!nativeCommand) return null;
+      let state;
+      try { state = await nativeCommand('snapshot'); } catch { return null; }
+      if (!state?.job || !Array.isArray(state.rows)) return null;
+      const job = state.job;
+      const rows = state.rows.map(row => nativeRow(row,job));
+      if (new Set(rows.map(r => r.id)).size !== rows.length ||
+          new Set(rows.map(r => r.nativeId)).size !== rows.length) throw Error('Open one Phrase job at a time.');
+      const snap = snapshot(rows, view);
+      // Filtered views may share the same count while containing different rows.
+      const textFilter = ['filter-text-source','filter-text-target'].some(id => doc.getElementById(id)?.value);
+      const full = !textFilter && view.reported === rows.length &&
+        (view.total ?? job.totalSegments) === rows.length;
+      snap.segments = full ? rows : mounted(view).map(entry => rows.find(r => r.id === entry.row.id)).filter(Boolean);
+      snap.coverage = full ? 'view' : 'mounted';
+      snap.readOnly = job.readOnly;
+      snap.unsaved = job.unsavedSegments;
+      snap.repetitionSettings = job.settings;
+      snap.jobTotal = view.total ?? job.totalSegments;
+      const known = Core.workflow(job.workflow);
+      snap.workflow = job.steps === 0 ? 'Translation' : known !== 'Unknown' ? known : view.meta.workflow;
+      snap.workflowLabel = job.steps === 0 ? 'Translation' : job.workflow || view.meta.workflowLabel;
+      snap.jobStatus = typeof job.jobStatus === 'string' ? job.jobStatus.slice(0,1).toUpperCase()+job.jobStatus.slice(1).toLowerCase() : view.jobStatus;
+      return {snap,rows};
+    }
+    async function readNativeRow(id, position) {
+      const current = await stateView(currentView(doc));
+      const row = current?.rows.find(r => r.id === String(id));
+      if (!row || (position !== undefined && row.position !== position)) throw Error('The Phrase segment changed. Refresh Discovery.');
+      return row;
+    }
     async function scan(forDiscovery = false) {
       if (scanning || (discovering && !forDiscovery)) throw Error('A Phrase scan is already running.');
       if (writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
       const startingView = currentView(doc);
+      const live = await stateView(startingView);
+      if (live?.snap.coverage === 'view') return live.snap;
       if (startingView.reported === 0 && !mounted(startingView).length) return snapshot([], startingView, 'view');
       const scroll = startingView.scroll;
       if (!scroll.clientHeight) throw Error('Open the Phrase editor before scanning its segments.');
@@ -418,7 +458,12 @@
       }
       anchors = offsets;
       anchorSignature = current.signature;
-      return snapshot(rows, current, reason ? 'partial' : 'view', reason);
+      if (live) {
+        const byId = new Map(live.rows.map(row => [row.id,row]));
+        const inView = rows.map(row => byId.get(row.id)).filter(Boolean);
+        return {...live.snap,segments:inView,coverage:!reason && inView.length === rows.length ? 'view' : 'partial',reason};
+      }
+      return snapshot(safeDom(rows), current, reason ? 'partial' : 'view', reason);
     }
 
     async function locateSegment(id, position) {
@@ -452,12 +497,33 @@
 
     async function reveal(id, position, highlight = false) {
       if (scanning || discovering || writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
-      const entry = await locateSegment(id, position);
+      let entry;
+      try { entry = await locateSegment(id, position); }
+      catch (error) {
+        if (!nativeCommand || !highlight) throw error;
+        await scanDomAnchors(id,position);
+        entry = await locateSegment(id,position);
+      }
       if (highlight) {
         // Point out the row without activating its editor or triggering a match lookup.
         entry.element.animate?.([{boxShadow:'inset 4px 0 #147154'}, {boxShadow:'inset 4px 0 #147154'}], 1800);
       }
+      if (nativeCommand) {
+        const live = await stateView(currentView(doc));
+        return live?.rows.find(row=>row.id === String(id)) || {...entry.row,readOnly:null};
+      }
       return entry.row;
+    }
+
+    async function scanDomAnchors(id,position) {
+      const scroller = currentView(doc).scroll;
+      const step = Math.max(1,Math.floor(scroller.clientHeight*0.8));
+      for (let top=0;top<=scroller.scrollHeight+step;top+=step) {
+        scroller.scrollTop=Math.min(top,scroller.scrollHeight-scroller.clientHeight);
+        await pause();
+        if (mounted(currentView(doc)).some(e=>e.row.id===String(id) && e.row.position===position)) return;
+        if (scroller.scrollTop>=scroller.scrollHeight-scroller.clientHeight-1) break;
+      }
     }
 
     const activeId = () => doc.querySelector('.twe_segment.twe_active .twe_position')?.textContent.trim();
@@ -465,51 +531,6 @@
       const panel = doc.getElementById('cat-panel-content');
       return panel?.getClientRects().length ? panel : null;
     };
-
-    async function readCat(panel, session, entry) {
-      const alreadySelected = activeId() === entry.row.id;
-      let latest = catResults(panel);
-      let changed = false;
-      let quietSince = Date.now();
-      const observer = new doc.defaultView.MutationObserver(records => {
-        const updatesResults = records.some(record => {
-          const element = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-          return element?.closest('.twe_cat_table') || [...record.addedNodes, ...record.removedNodes].some(node =>
-            node.nodeType === 1 && (node.matches('.twe_cat_table') || node.querySelector('.twe_cat_table')));
-        });
-        if (updatesResults) {
-          changed = true;
-          quietSince = Date.now();
-        }
-      });
-      observer.observe(panel, {childList: true, subtree: true, characterData: true});
-      try {
-        if (!alreadySelected) activateSource(entry.element);
-        const result = await waitFor(() => {
-          if (cancelled) return {state: 'stopped', matches: []};
-          const currentViewState = currentView(doc);
-          if (catPanel() !== panel || currentViewState.signature !== session.signature || currentViewState.scroll !== session.scroll) {
-            throw Error('The Phrase editor view or CAT pane changed during Discovery.');
-          }
-          if (activeId() !== entry.row.id) return null;
-          const current = catResults(panel);
-          if (current.table !== latest.table || current.key !== latest.key || current.state !== latest.state) {
-            changed = true;
-            quietSince = Date.now();
-            latest = current;
-          }
-          const loading = panel.querySelector('[aria-busy="true"], [role="progressbar"]');
-          // Phrase briefly displays the empty message while fetching matches for a newly selected row.
-          const settled = current.state === 'results' ? 170 : 1450;
-          if (current.state === 'pending' || loading?.getClientRects().length
-            || (!alreadySelected && !changed) || Date.now() - quietSince < settled) return null;
-          return current;
-        }, 3300);
-        return result ?? {state: 'unavailable', matches: []};
-      } finally {
-        observer.disconnect();
-      }
-    }
 
     // Read-only lookups through the Phrase state bridge (phrase-state.js in the page's MAIN world).
     // They use Phrase's own TM and termbase requests, so no row is selected and no source cell is clicked.
@@ -540,163 +561,68 @@
     const comparableText = value => String(value || '').replace(/[\s\u00a0\u202f]+/g, ' ').trim();
 
     function stateMatches(entry) {
-      const terms = (entry.tb || []).flatMap(term => (term.targets || []).filter(target => target.text).map(target => {
-        const status = target.forbidden ? 'TB forbidden' : target.preferred ? 'TB preferred' : 'TB';
-        return {type: 'TB', score: (target.note ? status + ' · ' + target.note : status).slice(0, 80),
-          source: String(term.source || '').slice(0, 1000), target: String(target.text).slice(0, 1000)};
-      }));
-      const memory = (entry.tm || []).filter(match => match.target).sort((a, b) => b.score - a.score).slice(0, 5)
-        .map(match => ({type: 'TM', score: String(Math.round(match.score * 100)),
-          source: String(match.source || '').slice(0, 1000), target: String(match.target).slice(0, 1000)}));
-      return [...terms, ...memory];
+      const terms = (entry.tb || []).flatMap(term => (term.targets || []).filter(t => t.text).map(t => ({
+        type:'TB',score:'',status:t.forbidden?'forbidden':t.required?'required':t.preferred?'preferred':String(t.status || ''),
+        name:String(term.termBase || ''),note:String(t.note || ''),caseSensitive:t.caseSensitive === true,
+        source:String(term.source || ''),target:String(t.text)})));
+      const memories = (entry.tm || []).filter(m => m.target).sort((a,b)=>b.score-a.score).slice(0,5).map(m => ({
+        type:'TM',score:Number.isFinite(m.score)?String(Math.round(m.score*100)):'',
+        name:String(m.memory || ''),source:String(m.source || ''),target:String(m.target)}));
+      return [...terms,...memories];
     }
 
-    // Returns null when the bridge is unavailable or its segments do not match the rows read from
-    // the editor; Discovery then falls back to selecting each row.
-    async function discoverFromState(rows, progress) {
-      if (!stateBridgeReady()) return null;
-      const health = await stateRequest('health', null, 3000).catch(() => null);
-      if (health?.ok !== true) return null;
-      const records = [];
-      progress.phase = 'matches';
-      progress.method = 'state';
-      for (let start = 0; start < rows.length; start += 20) {
-        if (cancelled) return {records, stopped: true};
-        const chunk = rows.slice(start, start + 20);
-        const answer = await stateRequest('lookups', {displays: chunk.map(row => Number(row.id))}, 90000).catch(() => null);
-        const found = new Map((answer?.segments || []).map(entry => [String(entry.display), entry]));
-        for (const row of chunk) {
-          const entry = found.get(row.id);
-          if (!entry || entry.error || comparableText(entry.plainSource) !== comparableText(row.source)) return null;
-          records.push({id: row.id, source: row.source, checked: true,
-            note: (entry.notes || []).join('\n').slice(0, 1800), matches: stateMatches(entry)});
-          progress.visited++;
-          progress.checked++;
-        }
-      }
-      return {records, stopped: false};
-    }
-
-    async function discover(visitSegments = true) {
-      const view = currentView(doc);
+    async function discover(lookUp = true) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
-      const previousId = activeId();
-      const previousTop = view.scroll.scrollTop;
-      const preview = doc.getElementById('in-ctx-preview-tab');
-      const restorePreview = preview?.getAttribute('aria-selected') === 'true';
+      const view = currentView(doc);
+      const progress = {read:0,total:view.total,checked:0,visited:0,phase:'rows',method:'state'};
       const records = [];
-      const progress = {read: 0, total: view.total, checked: 0, visited: 0, phase: 'rows'};
-      discoveryProgress = progress;
-      const finish = (base, reason) => ({
-        snapshot: base, ...progress, reason, records, phase: 'finished',
-        complete: !reason && base.coverage === 'view' && view.total === base.segments.length
-          && progress.checked === base.segments.length,
-      });
-      let interrupted = false;
-      const interrupt = event => {
-        if (event.isTrusted) { interrupted = true; cancelled = true; }
-      };
-      discovering = true;
-      cancelled = false;
-      doc.addEventListener('pointerdown', interrupt, true);
-      doc.addEventListener('keydown', interrupt, true);
-      let movedSelection = false;
+      const finish = (base,reason) => ({snapshot:base,...progress,reason,records,phase:'finished',
+        complete:!reason && base.coverage==='view' && base.jobTotal===base.segments.length && progress.checked===progress.read});
+      discovering=true; cancelled=false; discoveryProgress=progress;
       try {
-        if (doc.activeElement?.matches('.twe_target input.twe-main-input')) {
-          const visible = mounted(view).map(entry => entry.row);
-          progress.read = visible.length;
-          return finish(snapshot(visible, view), 'Finish the active target edit in Phrase, then run Discovery again.');
+        if (doc.activeElement?.matches('.twe_target input.twe-main-input') && !nativeCommand) {
+          return finish(snapshot(safeDom(mounted(view).map(item=>item.row)),view),'Finish the active target edit in Phrase, then refresh Discovery.');
         }
-        const base = await scan(true);
-        progress.read = base.segments.length;
-        if (cancelled) return finish(base, 'Discovery stopped.');
-        if (!base.segments.length) return finish(base, base.reason || (view.total ? 'Clear Phrase filters to include the job’s segments.' : ''));
-        const fromState = await discoverFromState(base.segments, progress).catch(() => null);
-        if (fromState) {
-          records.push(...fromState.records);
-          if (fromState.stopped) return finish(base, 'Discovery stopped.');
-          return finish(base, base.reason
-            || (view.total === null ? 'Phrase did not report the job’s total segment count.' : '')
-            || (view.total !== progress.read ? 'The current editor view covers part of the job. Clear Phrase filters to scan the entire job.' : ''));
-        }
-        progress.visited = 0;
-        progress.checked = 0;
-        progress.method = 'editor';
-        if (!visitSegments) {
-          const selected = base.segments.find(row => row.id === previousId);
-          const panel = catPanel();
-          const entry = selected && findInView(view, selected);
-          if (panel && entry && activeId() === selected.id) {
-            const result = await readCat(panel, view, entry);
-            const checked = ['results','empty'].includes(result.state);
-            const noteArea = doc.getElementById('context-note-content');
-            const note = noteArea?.getClientRects().length ? noteArea.innerText.trim().slice(0, 1800) : '';
-            records.push({id:selected.id, source:selected.source, checked, note, matches:result.matches});
-            progress.checked = Number(checked);
-          }
-          return finish(base, base.reason || (progress.checked === base.segments.length ? '' : 'Segments read. Automatic TM and termbase lookups are off.'));
-        }
-        progress.phase = 'matches';
-        let panel = catPanel();
-        if (!panel) {
-          const tab = [...doc.querySelectorAll('#right-panel-navigation-tabs button')].find(button =>
-            [button.getAttribute('aria-label'), button.getAttribute('title'), button.textContent.trim()].includes('CAT'));
-          if (enabled(tab)) {
-            tab.click();
-            panel = await waitFor(catPanel);
-          }
-        }
-        if (cancelled) return finish(base, 'Discovery stopped.');
-        if (!panel) return finish(base, 'Open the CAT tab in Phrase and run Discovery again to check TM and termbase matches.');
-        const noteTab = doc.getElementById('context-note-tab');
-        if (enabled(noteTab) && !doc.getElementById('context-note-content')?.getClientRects().length) noteTab.click();
-        movedSelection = true;
-        for (const before of base.segments) {
-          if (cancelled) break;
-          if (doc.visibilityState === 'hidden') {
-            return finish(base, 'The Phrase tab was hidden. Keep the editor visible and run Discovery again to finish the match checks.');
-          }
-          const {row, element} = await locateSegment(before.id, before.position);
-          if (!sameRow(before, row) || !findInView(view, before)) {
-            throw Error('A segment changed during Discovery. Run it again for the current job.');
-          }
-          const result = await readCat(panel, view, {row, element});
-          if (cancelled) break;
-          if (!sameRow(before, findInView(view, before)?.row)) {
-            throw Error('A segment changed during Discovery. Run it again for the current job.');
-          }
-          const checked = result.state === 'results' || result.state === 'empty';
-          const noteArea = doc.getElementById('context-note-content');
-          const note = activeId() === row.id && noteArea?.getClientRects().length ? noteArea.innerText.trim().slice(0, 1800) : '';
-          records.push({id: row.id, source: row.source, checked, note, matches: result.matches});
-          progress.visited++;
-          if (checked) progress.checked++;
-        }
-        const reason = cancelled ? 'Discovery stopped.' : base.reason
-          || (view.total === null ? 'Phrase did not report the job’s total segment count.' : '')
-          || (view.total !== progress.read ? 'The current editor view covers part of the job. Clear Phrase filters to scan the entire job.' : '')
-          || (progress.checked !== progress.read ? 'Some segments did not return verifiable CAT results.' : '');
-        return finish(base, reason);
-      } finally {
-        try {
-          if (movedSelection && !interrupted && doc.visibilityState !== 'hidden' && currentView(doc).signature === view.signature) {
-            if (previousId && activeId() !== previousId && anchors.has(previousId)) {
-              const entry = await locateSegment(previousId);
-              if (!interrupted) activateSource(entry.element);
-            }
-            if (!interrupted) {
-              if (restorePreview && enabled(preview)) preview.click();
-              view.scroll.scrollTop = previousTop;
+        const base=await scan(true);
+        progress.read=base.segments.length;
+        if (base.unsaved > 0) return finish(base,'Finish the active target edit in Phrase, then refresh Discovery.');
+        let request = nativeCommand;
+        if (!request && stateBridgeReady() && (await stateRequest('health',null,3000).catch(()=>null))?.ok)
+          request=(method,args)=>stateRequest(method,args,90000);
+        const lookupAllowed = lookUp && request && (!nativeCommand || base.segments.some(row=>row.nativeId));
+        progress.phase='matches';
+        if (lookupAllowed) {
+          for (let start=0; start<base.segments.length && !cancelled; start+=20) {
+            const batch=base.segments.slice(start,start+20);
+            const result=await request('lookups',{displays:batch.map(r=>Number(r.id))}).catch(()=>null);
+            const found=new Map((result?.segments||[]).map(r=>[String(r.display),r]));
+            for (const row of batch) {
+              const entry=found.get(row.id);
+              const matchesSource=Boolean(entry && !entry.error && comparableText(entry.plainSource)===comparableText(row.source.replace(/\{\d+[>}]|<\d+\}/g,'')));
+              const checked=matchesSource && entry.complete!==false;
+              records.push({id:row.id,source:row.source,checked,
+                note:(matchesSource?entry.notes || []:row.notes || []).join('\n').slice(0,1800),matches:matchesSource?stateMatches(entry):[]});
+              progress.visited++;
+              if (checked) progress.checked++;
             }
           }
-        } catch { /* Restoration depends on the same editor view remaining available. */
-        } finally {
-          doc.removeEventListener('pointerdown', interrupt, true);
-          doc.removeEventListener('keydown', interrupt, true);
-          discovering = false;
-          discoveryProgress = null;
         }
-      }
+        const reason=cancelled?'Discovery stopped.':base.reason ||
+          (base.jobTotal!==progress.read?'Only part of this job is in the current Phrase view.':'') ||
+          (progress.checked!==progress.read?(lookUp?'Some TM or termbase evidence is unavailable. Refresh Discovery to retry.':'TM and termbase lookups are off.'):'');
+        return finish(base,reason);
+      } finally { discovering=false; discoveryProgress=null; }
+    }
+
+    async function nativeWrite(method,before,args) {
+      if (writing || discovering || scanning || handlingQA) throw Error('Another Phrase action is still running.');
+      writing=true;
+      try {
+        const row=await readNativeRow(before.id,before.position);
+        if (!Core.same(before,row) || row.readOnly!==false || row.locked!==false) throw Error('The Phrase segment changed or is read-only. Refresh Discovery.');
+        await nativeCommand(method,{before,...args});
+        return await readNativeRow(before.id,before.position);
+      } finally { writing=false; }
     }
 
     function findInView(session, before) {
@@ -709,6 +635,12 @@
 
     async function applyTarget(before, replacement, restoring = false) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
+      if (nativeCommand) {
+        if (!before?.nativeId) throw Error('Phrase has not verified write access. Refresh Discovery.');
+        if (!restoring) Core.checkUpdate(before,before,replacement);
+        Core.expectedTarget(before,replacement);
+        return nativeWrite('update',before,{text:replacement});
+      }
       if (restoring) {
         if (typeof replacement !== 'string' || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
           throw Error('Restore tagged content in Phrase.');
@@ -830,8 +762,12 @@
       }
     }
 
-    async function setConfirmation(before, confirmed) {
+    async function setConfirmation(before, confirmed, peers=[]) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
+      if (nativeCommand) {
+        if (!before?.nativeId || !Core.phraseConfirmable({...before,confirmed:false},'')) throw Error('This segment cannot be confirmed.');
+        return nativeWrite('confirm',before,{confirmed,peers});
+      }
       if (!Number.isSafeInteger(before?.position) || !/^\d+$/.test(before.id)) {
         throw Error('Confirmation requires a stable Phrase segment identifier.');
       }
@@ -908,14 +844,14 @@
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
       if (!before || typeof replacement !== 'string' || typeof originalConfirmed !== 'boolean'
         || !Core.phraseDraftable({...before, confirmed:false}, currentView(doc).jobStatus)
-        || before.confirmed === null || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
+        || before.confirmed === null || (!before.nativeId && (Core.hasTags(replacement) || /<\d+\}/.test(replacement)))) {
         throw Error('Choose an editable Phrase target recorded in the change history.');
       }
       cancelled = false;
       const requireRunning = () => {
         if (cancelled) throw Error('Restore stopped. Inspect the segment in Phrase before retrying.');
       };
-      let current = await reveal(before.id, before.position);
+      let current = nativeCommand ? await readNativeRow(before.id,before.position) : await reveal(before.id,before.position);
       requireRunning();
       if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
       if (before.target === replacement && before.confirmed === originalConfirmed) return current;
@@ -1035,7 +971,8 @@
     function ignoreVerifiedIssue(expected) {
       return handleQA(async () => {
         const panel=qaPanel();
-        if (!panel || currentView(doc).jobStatus!=='Accepted') throw Error('Open QA in the accepted Phrase job.');
+        const writable = nativeCommand ? (await stateView(currentView(doc)))?.snap.readOnly === false : currentView(doc).jobStatus === 'Accepted';
+        if (!panel || !writable) throw Error('Open QA in a writable Phrase job.');
         const matching=()=>qaEntries(panel).filter(entry=>entry.issue.id===expected.id && entry.issue.message===expected.message);
         const entries=matching();
         const entry=entries[0];
@@ -1077,12 +1014,14 @@
       identify: () => identity,
       snapshot: () => {
         const view = currentView(doc);
-        return snapshot(mounted(view).map(entry => entry.row), view);
+        const fromDom = () => snapshot(safeDom(mounted(view).map(entry => entry.row)),view);
+        return nativeCommand ? stateView(view).then(live=>live?.snap || fromDom()) : fromDom();
       },
+      row: (id,position) => nativeCommand ? readNativeRow(id,position) : reveal(id,position),
       scan,
       discover, discoveryProgress: () => discoveryProgress,
       stop: () => { cancelled = true; return {stopped: scanning || discovering || writing || handlingQA}; },
-      reveal, applyTarget, restoreTarget, confirmSegment: before => setConfirmation(before, true),
+      reveal, applyTarget, restoreTarget, confirmSegment: (before,peers) => setConfirmation(before,true,peers),
       qa, runQA, loadMoreQA, goToQAIssue, ignoreVerifiedIssue,
     };
   }

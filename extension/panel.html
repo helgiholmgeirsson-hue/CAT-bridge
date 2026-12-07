@@ -17,8 +17,8 @@
       <select id="startDiscovery"><option value="basic">Basic · Editor resources</option><option value="enhanced">Enhanced · Add files and links</option><option value="full">Full · Find references automatically</option></select>
       <p class="sub" id="startScopeHelp"></p>
       <details class="discovery-help"><summary>Editor match lookups</summary>
-        <label><input id="startVisitMatches" type="checkbox" checked> Open segments to read all TM and termbase matches</label>
-        <p class="sub">Phrase may use MT credits as you navigate. Turn this off to read the rows and the selected segment’s available matches.</p>
+        <label><input id="startVisitMatches" type="checkbox" checked> Look up project TM and termbase matches</label>
+        <p class="sub">Discovery looks up available matches without selecting segments.</p>
       </details>
       <div id="startSourceAccess" hidden></div>
       <div class="start-actions"><button id="acceptStartTerms" class="primary">Accept and continue</button></div>
@@ -36,7 +36,7 @@
   <ol id="stageTrack" aria-label="Job progress" hidden><li>Discovery</li><li>Review</li><li>QA</li></ol>
   <div class="work-actions">
     <button id="jobReferences" aria-controls="jobSources" hidden>References</button>
-    <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary>
+    <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary><button id="refreshDiscovery" hidden>Refresh Discovery</button>
       <div class="tools-menu">
         <button id="backToJobs" hidden>Back to jobs</button>
         <button class="nav" data-tab="discovery" aria-controls="discovery">Discovery details</button>
@@ -135,13 +135,16 @@
   <label for="discoveryDefault">Default for new jobs</label>
   <select id="discoveryDefault"><option value="basic">Basic</option><option value="enhanced">Enhanced</option><option value="full">Full</option></select>
   <details class="discovery-help"><summary>Editor match lookups</summary>
-    <label><input id="visitMatches" type="checkbox" checked> Open segments to read all TM and termbase matches</label>
-    <p class="sub">Opening segments can use Phrase MT credits. Turn this off to scan rows without selecting additional segments.</p>
+    <label><input id="visitMatches" type="checkbox" checked> Look up project TM and termbase matches</label>
+    <p class="sub">Discovery reads available matches without opening segments.</p>
   </details>
   <details class="discovery-help"><summary>What does each mode cover?</summary>
     <p><strong>Basic</strong> reads the editor, including its TM, termbase and context notes.</p>
     <p><strong>Enhanced</strong> adds the files, folders and links you choose.</p>
     <p><strong>Full</strong> searches connected sources and related pages for this job, then finds any assignment contact and deadline.</p>
+  </details>
+  <details class="discovery-help"><summary>Review settings</summary>
+    <label for="repetitionMode">Repetitions</label><select id="repetitionMode"><option value="group">Group equivalent repetitions</option><option value="individual">Review individually</option></select>
   </details>
   <section id="googleSourceSettings" hidden>
     <h2>Work account</h2><div id="settingsSourceAccess"></div>
@@ -169,7 +172,7 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.9.2</p>
+  <p class="sub">Version 0.9.3</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
@@ -211,7 +214,7 @@
       <span class="linguist-mark face" aria-hidden="true"><i></i></span>
       <div class="greeting-bubble"><span id="introText" role="status"></span><button type="button" class="quiet" id="dismissIntro" aria-label="Dismiss introduction" title="Dismiss">×</button></div>
     </div>
-    <div class="composer-heading"><label for="message"><span class="linguist-mark" aria-hidden="true"></span>AI linguist</label></div>
+    <div class="composer-heading"><label for="message">AI linguist</label></div>
     <details id="chatHistory" hidden><summary>Conversation</summary><div id="messages" role="log" aria-live="polite"></div><button id="clearChat" class="quiet">Clear chat</button></details>
     <div class="message-field">
       <textarea id="message" aria-label="Message to AI linguist" placeholder="Ask about something" rows="1"></textarea>

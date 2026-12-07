@@ -38,6 +38,24 @@ const previewTasks=new Map([
     instruction: 'Review the provided translations for errors in meaning, terminology, style and consistency. Propose justified corrections and flag uncertainty.',
   }],
 ]);
+const mixedPreview={label:'Preview suggestions',instruction:'Translate eligible empty targets and review filled targets. Preserve correct wording and approved content.'};
+let pendingDiscoveryPreview=null;
+let preparingTicket=null;
+function queueDiscoveryPreview() {
+  if (!snap?.nativePhrase || basicOnly || referencePrompt || question || snap.unsaved>0 ||
+      !currentDiscovery() || (managed && !workChosen) || !acceptedAiTerms() || !backendConnection || activeTool!=='chat') return;
+  if (preparingTicket === discoveryTicket) return;
+  pendingDiscoveryPreview={tab,ticket:discoveryTicket};
+  if (!busy) Promise.resolve().then(flushDiscoveryPreview);
+}
+function flushDiscoveryPreview() {
+  if (busy || !pendingDiscoveryPreview) return;
+  const next=pendingDiscoveryPreview;
+  pendingDiscoveryPreview=null;
+  if (next.tab!==tab || next.ticket!==discoveryTicket || question || referencePrompt || activeTool!=='chat') return;
+  preparingTicket=next.ticket;
+  return guard(startPreview);
+}
 const demoPreview={label: 'Preview demo edits', instruction: 'Process remaining demo segments.'};
 const liveDemoPreview={label: 'Preview demo with AI', instruction: 'Post-edit the provided synthetic practice segments and propose justified corrections.'};
 const defaultMap=Object.fromEntries(C.fields.map(k=>[k,'']));$('mapping').value=JSON.stringify(defaultMap,null,2);
@@ -86,6 +104,8 @@ function updateWorkSurface() {
   $('jobReferences').disabled=busy;
   $('backToJobs').hidden=!snap?.nativePhrase;
   $('refreshJobs').disabled=busy;
+  $('refreshDiscovery').hidden=!snap?.nativePhrase;
+  $('refreshDiscovery').disabled=busy;
   $('continueReview').disabled=$('promptAdd').disabled=$('promptSkip').disabled=busy;
   document.querySelector('[data-tab="discovery"]').hidden=!snap?.nativePhrase;
   document.querySelector('[data-tab="segments"]').hidden=!snap;
@@ -117,7 +137,7 @@ function continueToReview() {
   renderTasks();
   showReferenceGreeting();
   if (proposals.length) $('proposals').scrollIntoView({block:'start'});
-  else if (!$('previewTask').hidden) $('previewTask').focus();
+  else queueDiscoveryPreview();
 }
 function openReferences() {
   toggle('jobSources');
@@ -154,8 +174,11 @@ function clearProposals(){
 function invalidate() {
   revision++;
   discoveryTicket++;
+  pendingDiscoveryPreview=null;
+  preparingTicket=null;
   referencePrompt=false;
   savedProposalDrafts.clear();
+  separateRepetitions.clear();
   abort?.abort();
   abort=null;
   setQuestion(null);
@@ -212,6 +235,7 @@ async function guard(fn) {
     renderEntry();
     renderTasks();
     if (autoAttachPending) queueAutoAttach();
+    else if (pendingDiscoveryPreview) void flushDiscoveryPreview();
     else revealCurrentSuggestion();
   }
 }
@@ -265,14 +289,14 @@ async function showJobList(candidate) {
   jobList=candidate;
   listVisible=true;
   $('listedJobs').replaceChildren();
-  text($('jobListStatus'),'Reading accepted jobs on this page…');
+  text($('jobListStatus'),'Reading available jobs on this page…');
   toggle('chat');
   render();
   try {
     const jobs=await CATJobList.load(candidate);
     if (!listVisible || generation!==listGeneration) return;
-    text($('jobListStatus'),jobs.length?'Select an accepted job to open its editor.'
-      :'No accepted jobs on this page. Change the page or filter in Phrase, then refresh the list.');
+    text($('jobListStatus'),jobs.length?'Select a job to open its editor.'
+      :'No open jobs on this page. Change the page or filter in Phrase, then refresh the list.');
     for (const job of jobs) {
       const row=button(job.name,async()=>{
         event('Opening '+job.name+'…');
@@ -405,7 +429,7 @@ function formattedText(value, tags, className) {
 
 function previewTask() {
   if (snap?.demo) return $('mode').value==='api'?liveDemoPreview:demoPreview;
-  if (snap?.nativePhrase && snap.jobStatus==='Accepted') return previewTasks.get(snap.workflow);
+  if (snap?.nativePhrase) return previewTasks.get(snap.workflow) || mixedPreview;
 }
 
 function renderEntry() {
@@ -444,7 +468,7 @@ function renderTasks() {
   const automatic=hasReview&&$('editReviewMode').value==='automatic';
   $('editReviewHint').hidden=!automatic;
   $('previewTask').setAttribute('aria-busy',String(previewPending));
-  text($('previewTask'),previewPending?'Reviewing…':automatic?'Start automatic editing':hasReview&&$('editReviewMode').value==='batch'?'Review and write drafts':task?.label);
+  text($('previewTask'),previewPending?'Preparing suggestions…':automatic?'Start automatic editing':hasReview&&$('editReviewMode').value==='batch'?'Review and write drafts':task?.label);
   text($('qaTask'),snap?.demo?'Run demo QA':'Run Phrase QA');
   renderRunSummary();
 }
@@ -502,7 +526,7 @@ function render() {
 function renderConfirmSelection() {
   const control=$('confirmSelection');
   control.hidden=!snap?.demo && (!snap?.nativePhrase || !canWritePhrase());
-  control.disabled=!snap?.demo && (snap?.jobStatus!=='Accepted' || !selected.size);
+  control.disabled=!snap?.demo && (!selected.size || !chosen().every(row=>C.phraseConfirmable(row,snap?.jobStatus)));
   text(control,snap?.demo?'Confirm selected / mounted':'Confirm selected ('+selected.size+')');
 }
 
@@ -666,6 +690,11 @@ function renderDiscoverySegment() {
 async function runDiscovery() {
   const attached = tab;
   const ticket = ++discoveryTicket;
+  for (const edit of proposals) if (edit.target!==edit.originalTarget) savedProposalDrafts.set(edit.id,{before:edit.before,target:edit.target});
+  reviewRun=null;
+  setQuestion(null);
+  clearProposals();
+  pendingDiscoveryPreview=null;
   if (!snap?.nativePhrase) throw Error('Attach a Phrase editor tab first.');
   discoveryRunning = true;
   referencePrompt=false;
@@ -724,7 +753,7 @@ function finishDiscoveryNavigation() {
   toggle('chat');
   renderTasks();
   if (referencePrompt) $('referencePromptTitle').focus();
-  else showReferenceGreeting();
+  else { showReferenceGreeting(); queueDiscoveryPreview(); }
 }
 function eligible(s){return s.locked===false&&s.confirmed===false&&!s.tagged;}
 function chosen(){return snap?.segments.filter(s=>selected.has(s.id))||[];}
@@ -918,14 +947,14 @@ async function testAI() {
   await probeOpenAI('/test-ai');
 }
 
-function proposalIssue(edit) {
+function proposalIssue(edit,previewOnly=false) {
   if (edit.needsReferenceCheck) return 'Recheck this suggestion with the updated references.';
   if (edit.error) return edit.error;
   if (edit.decision==='exception') return 'Review the project exception.';
   const original=edit.qaReview ? {...edit.before,confirmed:false} : edit.before;
-  if (!(snap?.demo ? eligible(original) : draftable(original))) return 'The segment is outside the editable scope.';
+  if (!(snap?.demo ? eligible(original) : previewOnly ? C.phraseReviewable(original) : draftable(original))) return 'The segment is outside the editable scope.';
   try {
-    C.validateReplacement(edit.target);
+    C.validateReplacement(edit.target,original);
     C.expectedTarget(original,edit.target);
   } catch (error) {
     return error.message;
@@ -992,7 +1021,7 @@ function phraseMutation(before,target,confirmed,perform,explanation=null) {
 async function writeAndObserve(before,target,confirmed,perform,explanation) {
   const attached=tab, rev=revision;
   const ensureCurrent=()=>{if(tab!==attached||revision!==rev)throw Error('The review was stopped or the job changed.');};
-  const current=await rpc('reveal',{id:before.id,position:before.position});
+  const current=await rpc(before.nativeId?'row':'reveal',{id:before.id,position:before.position});
   ensureCurrent();
   if (!C.same(current,before)) {
     const expected={...C.expectedTarget(before,target),confirmed};
@@ -1001,12 +1030,12 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
     throw Error('The Phrase segment changed since it was reviewed.');
   }
   const group=readChange(changeKey(before.id))?.related||before.id;
-  const matches=snap.segments.filter(row=>row.id!==before.id && row.source===before.source
+  const matches=before.nativeId ? C.repetitionPeers(before,snap.segments) : snap.segments.filter(row=>row.id!==before.id && row.source===before.source
     && JSON.stringify(row.sourceTags)===JSON.stringify(before.sourceTags));
   const repeats=[];
   for (const match of matches) {
     ensureCurrent();
-    const row=await rpc('reveal',{id:match.id,position:match.position});
+    const row=await rpc(match.nativeId?'row':'reveal',{id:match.id,position:match.position});
     ensureCurrent();
     if (!C.same(match,row)) throw Error('A repeated segment changed. Refresh the editor before continuing.');
     repeats.push({row,saved:rememberOriginal(row,target,confirmed,row.id===group?null:group,explanation)});
@@ -1021,7 +1050,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
   } finally {
     for (const item of repeats) {
       ensureCurrent();
-      const observed=await rpc('reveal',{id:item.row.id,position:item.row.position});
+      const observed=await rpc(item.row.nativeId?'row':'reveal',{id:item.row.id,position:item.row.position});
       ensureCurrent();
       if (C.same(observed,item.row)) {
         if (item.saved.previous) localStorage.setItem(item.saved.key,JSON.stringify(item.saved.previous));
@@ -1030,6 +1059,16 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
         const expected={...C.expectedTarget(item.row,target),confirmed:observed.confirmed};
         if (!C.same(expected,observed)) throw Error('A repetition changed independently. Review segment #'+observed.id+' in Phrase.');
         commitHistory(item.saved,observed);
+        if (observed.confirmed && observed.target===target) {
+          proposals=proposals.filter(edit=>edit.id!==observed.id || edit.target!==target);
+          selectedProposals.delete(observed.id);
+          appliedTargets.delete(observed.id);
+        } else if (observed.target===target) {
+          const index=proposals.findIndex(edit=>edit.id===observed.id && edit.target===observed.target);
+          if (index>=0) proposals.splice(index,1);
+          reviewRun?.ready.set(observed.id,observed);
+          appliedTargets.set(observed.id,observed);
+        }
         snap.segments=snap.segments.map(row=>row.id===observed.id?observed:row);
       }
     }
@@ -1148,12 +1187,52 @@ function renderChangeHistory() {
   return details;
 }
 
+const separateRepetitions=new Set();
+function equivalentSuggestions(edit) {
+  if (!edit.before?.nativeId || edit.qaReview || edit.decision!=='edit' || separateRepetitions.has(edit.id) ||
+      $('repetitionMode').value==='individual' || snap?.repetitionSettings?.autoPropagateRepetitions!==true) return [];
+  const peers=new Set(C.repetitionPeers(edit.before,snap.segments).map(row=>row.id));
+  const evidenceShape=row=>{
+    const record=currentDiscovery()?.records.find(r=>r.id===row.id);
+    return JSON.stringify([row.context,row.notes,record?.checked,record?.matches]);
+  };
+  return proposals.filter(other=>peers.has(other.id) && !separateRepetitions.has(other.id) &&
+    other.decision==='edit' && !other.qaReview && other.before.source===edit.before.source &&
+    other.before.target===edit.before.target && other.target===edit.target && evidenceShape(other.before)===evidenceShape(edit.before));
+}
+function proposalCards() {
+  const hidden=new Set();
+  return proposals.filter(edit=>{
+    if (hidden.has(edit.id)) return false;
+    for (const other of equivalentSuggestions(edit)) hidden.add(other.id);
+    return true;
+  });
+}
+function propagationPlan(before,scope,target=before.target) {
+  if (!before.nativeId || snap.repetitionSettings?.autoPropagateRepetitions===false) return [];
+  const peers=C.repetitionPeers(before,snap.segments);
+  if ((before.repetition || before.firstRepetition || before.repetitionGroup) &&
+      (snap.coverage!=='view' || snap.segments.length!==snap.jobTotal))
+    throw Error('Show the whole job before confirming a Phrase repetition.');
+  for (const row of peers) {
+    if (!(row.confirmed===true && row.target===target) && (!scope.has(row.id) || !C.phraseReviewable(row)) || row.readOnly!==false || row.source!==before.source ||
+        row.context!==before.context || JSON.stringify(row.notes)!==JSON.stringify(before.notes))
+      throw Error('Phrase may also change segment '+row.id+'. Review the repetitions together, or apply as draft.');
+  }
+  return peers.map(row=>({id:row.id,nativeId:row.nativeId,source:row.source,target:row.target,confirmed:row.confirmed,locked:row.locked}));
+}
+$('repetitionMode').value=localStorage.getItem('catbridge.repetitionMode')==='individual'?'individual':'group';
+$('repetitionMode').onchange=()=>{
+  localStorage.setItem('catbridge.repetitionMode',$('repetitionMode').value);
+  proposalIndex=0;
+  showProposals();
+};
 function showProposals() {
   const root=$('proposals');
   const changes=renderChangeHistory();
   $('openHistory').hidden=!changes || Boolean(question || referencePrompt);
   root.replaceChildren();
-  if (snap?.nativePhrase && snap.jobStatus==='Accepted' && canWritePhrase() && appliedTargets.size && !applying) {
+  if (snap?.nativePhrase && canWritePhrase() && appliedTargets.size && !applying) {
     const confirmApplied=button('Confirm applied edits ('+appliedTargets.size+')',()=>reviewPhraseConfirmation([...appliedTargets.values()]));
     confirmApplied.id='confirmAppliedEdits';
     root.append(confirmApplied);
@@ -1168,9 +1247,10 @@ function showProposals() {
   }
   $('linguistIntro').hidden=true;
 
-  if (proposalIndex>=proposals.length) proposalIndex=0;
+  const cards=proposalCards();
+  if (proposalIndex>=cards.length) proposalIndex=0;
   const actions=node('div',undefined,'toolbar');
-  if (proposals.length>1 || viewAllProposals) {
+  if (cards.length>1 || viewAllProposals) {
     const changeView=button(viewAllProposals?'View one at a time':'View all',()=>{
       viewAllProposals=!viewAllProposals;
       showProposals();
@@ -1180,7 +1260,7 @@ function showProposals() {
   }
   let updateBatch=()=>{};
   if (viewAllProposals) {
-    const available=()=>proposals.filter(canApplyProposal);
+    const available=()=>cards.filter(canApplyProposal);
     const selectedEdits=()=>available().filter(edit=>selectedProposals.has(edit.id));
     const applyAll=button('',()=>applyReviewEdits(available()),'primary');
     applyAll.id='applyAll';
@@ -1197,10 +1277,10 @@ function showProposals() {
     };
     actions.append(applyAll,applySelected);
   } else {
-    actions.append(node('span',`${proposalIndex+1} of ${proposals.length}`,'sub'));
+    actions.append(node('span',`${proposalIndex+1} of ${cards.length}`,'sub'));
   }
   root.append(node('h2','Proposed edits'),actions);
-  const visible=viewAllProposals?proposals:[proposals[proposalIndex]];
+  const visible=viewAllProposals?cards:[cards[proposalIndex]];
   for (const edit of visible) root.append(renderProposal(edit,updateBatch));
   if (changes) root.append(changes);
   updateBatch();
@@ -1251,6 +1331,14 @@ function renderProposal(edit,updateBatch) {
       card.append(link);
     } else card.append(node('strong','Segment '+edit.id));
   }
+  const others=equivalentSuggestions(edit);
+  if (others.length) {
+    const group=node('details');
+    group.append(node('summary','Also appears in segments '+others.map(p=>p.id).join(', ')),
+      node('p','Phrase can copy this target when you confirm. CAT Bridge checks each occurrence.','sub'),
+      button('Review separately',()=>{ for (const item of [edit,...others]) separateRepetitions.add(item.id);showProposals(); }));
+    card.append(group);
+  }
   const input=node('textarea',undefined,'new');
   input.id='proposalTarget'+edit.id;
   input.rows=4;
@@ -1279,9 +1367,9 @@ function renderProposal(edit,updateBatch) {
     actions.append(options);
     if (edit.qaIssue) actions.append(button('Show in Phrase',()=>goToWarning(edit.qaIssue)));
   }
-  if (!viewAllProposals && proposals.length>1) {
+  if (!viewAllProposals && proposalCards().length>1) {
     const skip=button('Skip',()=>{
-      proposalIndex=(proposalIndex+1)%proposals.length;
+      proposalIndex=(proposalIndex+1)%proposalCards().length;
       showProposals();
     });
     skip.id='skipSuggestion';
@@ -1290,7 +1378,7 @@ function renderProposal(edit,updateBatch) {
   function update() {
     const keep=edit.decision==='keep' && edit.target===edit.before.target;
     const problem=keep?'':proposalIssue(edit);
-    text(issue,problem);
+    text(issue,(edit.before.readOnly!==false && snap.nativePhrase)?'Preview only · Phrase has not granted write access.':problem);
     issue.hidden=!problem;
     why.querySelector('.original-suggestion').hidden=edit.target===edit.originalTarget;
     apply.hidden=keep;
@@ -1331,7 +1419,7 @@ function renderProposal(edit,updateBatch) {
 
 function revealCurrentSuggestion() {
   if (activeTool!=='chat' || !snap?.nativePhrase || viewAllProposals || question || referencePrompt || applying) return;
-  const edit=proposals[proposalIndex];
+  const edit=proposalCards()[proposalIndex];
   if (!edit || edit===lastRevealedSuggestion || edit.needsReferenceCheck || $('proposals').hidden) return;
   lastRevealedSuggestion=edit;
   const attached=tab;
@@ -1360,7 +1448,8 @@ function renderProposalReason(edit) {
     const label=resource ? 'Phrase '+resource.toLowerCase()
       : citation?.kind==='reference' && typeof citation.title==='string' ? citation.title : labels[citation?.kind];
     if (!label || typeof citation.excerpt!=='string') continue;
-    const location=resource ? ' · segment #'+edit.id : citation.kind==='reference'&&citation.line?' · line '+citation.line:'';
+    const provenance=[citation.name,citation.status,citation.resource==='TM' && citation.score ? citation.score+'%' : ''].filter(Boolean).join(' · ');
+    const location=resource ? (provenance?' · '+provenance:'')+' · segment #'+edit.id : citation.kind==='reference'&&citation.line?' · line '+citation.line:'';
     const url=globalThis.CATReferences.sourceUrl(citation.url||sourcePanel.sourceUrl(citation.sourceId)||'');
     if (url) {
       const link=node('a',label+location,'evidence-link');
@@ -1379,6 +1468,8 @@ async function applyProposals(batch,asDraft=false) {
   const rev=revision;
   const written=[];
   const qaReview=batch.find(edit=>edit.qaReview)?.qaReview;
+  const approvedByTarget=new Map(batch.map(edit=>[edit.id,edit.target]));
+  for (const edit of batch) for (const other of equivalentSuggestions(edit)) approvedByTarget.set(other.id,other.target);
   if (qaReview && (await rpc('snapshot')).viewSignature!==qaReview.baseline.view) {
     throw Error('The Phrase view changed. Run QA again before applying this fix.');
   }
@@ -1391,6 +1482,9 @@ async function applyProposals(batch,asDraft=false) {
       if (revision!==rev || tab!==attached) break;
       event('Applying and checking segment #'+edit.id+'…');
       try {
+        if (!asDraft && edit.before.nativeId) {
+          propagationPlan(edit.before,new Set([...approvedByTarget].filter(([,target])=>target===edit.target).map(([id])=>id)),edit.target);
+        }
         const update=()=>edit.qaReview && edit.before.confirmed
           ? rpc('restoreTarget',{before:edit.before,text:edit.target,confirmed:false})
           : rpc('update',{before:edit.before,text:edit.target});
@@ -1435,7 +1529,7 @@ async function applyProposals(batch,asDraft=false) {
         }
       }
       if (!asDraft && ready.length && tab===attached && rev===revision) {
-        const result=await confirmPhraseSegments(ready,attached,rev,false);
+        const result=await confirmPhraseSegments(ready,attached,rev,false,approvedByTarget);
         confirmed=result?.verified??0;
         if (result?.problem) issue=[issue,result.problem].filter(Boolean).join(' ');
       }
@@ -1480,7 +1574,7 @@ function reviewSelected() {
 }
 
 function reviewPhraseConfirmation(rows,onVerified) {
-  if (!snap?.nativePhrase || snap.jobStatus!=='Accepted') throw Error('Open an accepted Phrase job to confirm segments.');
+  if (!snap?.nativePhrase || !rows.every(row=>C.phraseConfirmable(row,snap.jobStatus))) throw Error('Confirming requires writable, unlocked targets in this Phrase job.');
   if (!canWritePhrase()) throw Error('Sign in before confirming Phrase segments.');
   if (!rows.length) throw Error('Choose segments under More → Segment list, or apply an edit first.');
   const unavailable=rows.find(row=>!C.phraseConfirmable(row,snap.jobStatus));
@@ -1499,7 +1593,7 @@ function reviewPhraseConfirmation(rows,onVerified) {
   });
 }
 
-async function confirmPhraseSegments(rows,attached,rev,announce=true) {
+async function confirmPhraseSegments(rows,attached,rev,announce=true,authorized=new Map(rows.map(row=>[row.id,row.target]))) {
   if (tab!==attached || revision!==rev) return;
   setQuestion(null);
   let verified=0;
@@ -1508,7 +1602,11 @@ async function confirmPhraseSegments(rows,attached,rev,announce=true) {
     if (tab!==attached || revision!==rev) break;
     event('Confirming segment #'+before.id+'…');
     try {
-      const after=await phraseMutation(before,before.target,true,()=>rpc('confirm',{before}));
+      const live=snap.segments.find(row=>row.id===before.id);
+      if (live?.confirmed && C.same({...before,confirmed:true},live)) {verified++;continue;}
+      const scope=new Set([...authorized].filter(([,target])=>target===before.target).map(([id])=>id));
+      const peers=propagationPlan(before,scope);
+      const after=await phraseMutation(before,before.target,true,()=>rpc('confirm',{before,peers}));
       if (tab!==attached) return;
       if (!C.same({...before,confirmed:true},after) || after.position!==before.position) {
         throw Error('The editor response did not verify the confirmation. Inspect the segment in Phrase.');
@@ -1670,7 +1768,8 @@ async function validateChatContext() {
     throw Error('The Phrase view changed. Review the current rows or scan again.');
   }
   const liveRows=new Map(live.segments.map(row=>[row.id,row]));
-  snap={...captured, workflow:live.workflow, jobStatus:live.jobStatus,
+  if (live.coverage==='view') { snap=live; return; }
+  snap={...captured, readOnly:live.readOnly, workflow:live.workflow, jobStatus:live.jobStatus,
     mounted:live.mounted, segments:captured.segments.map(row=>liveRows.get(row.id)??row)};
 }
 
@@ -1689,7 +1788,7 @@ function makeRequest(message,rows,mode,warnings=[]) {
       sourceLang:snap.sourceLang, targetLang:snap.targetLang, segments,
       jobContext:{
         editor:snap.nativePhrase?'Phrase':snap.demo?'Demo':'Mapped reader',
-        status:snap.jobStatus??null, coverage:snap.coverage??'mounted',
+        status:snap.jobStatus??null, writable:snap.readOnly===false || (snap.readOnly===undefined && snap.segments.some(draftable)), coverage:snap.coverage??'mounted',
         rowsRead:snap.segments.length, rowsInView:snap.expected??null, totalRows:snap.jobTotal??null,
         ...(snap.nativePhrase && {discovery:{
           mode:sourcePanel.mode(),
@@ -1719,7 +1818,9 @@ function discoveryEvidence(rows, records) {
     // Keep terminology and intentional source-wording evidence ahead of lower-scoring TM matches.
     const ordered = ['TB', 'NT', 'TM'].flatMap(type => record.matches.filter(match => match.type === type));
     for (const match of ordered) {
-      const excerpt = {...match, score: match.score.slice(0, 80), source: match.source.slice(0, 170), target: match.target.slice(0, 170)};
+      const excerpt = {...match, matchId:row.id+'-'+matches.length, score: match.score.slice(0, 80), source: match.source.slice(0, 170), target: match.target.slice(0, 170),
+        ...(match.name && {name:match.name.slice(0,120)}), ...(match.note && {note:match.note.slice(0,300)}),
+        ...(match.status && {status:match.status.slice(0,80)})};
       const size = JSON.stringify(excerpt).length + 1;
       if (size > remaining) continue;
       matches.push(excerpt);
@@ -1956,7 +2057,7 @@ async function send(preview=false) {
     if (revision!==rev) return;
     const task=previewTask();
     if (!task) throw Error('The current job has no supported editable workflow.');
-    const rows=snap.segments.filter(snap.demo?eligible:draftable);
+    const rows=snap.segments.filter(snap.demo?eligible:C.phraseReviewable);
     viewAllProposals=false;
     return choosePreviewScope(task.instruction,rows,mode);
   }
@@ -1978,6 +2079,7 @@ async function send(preview=false) {
     toggle(requestedMode==='basic'?'discovery':'jobSources');
     return sourcePanel.setMode(requestedMode);
   }
+  if (/^(?:refresh|rescan|repeat|rerun)(?: the)? (?:discovery|editor|document|job)$/.test(command)) return runDiscovery();
   if (/^(?:(?:run|start) )?(?:(?:basic )?discovery|discover)$/.test(command)) return runDiscovery();
   if (/^(run|start) (?:(?:native|phrase) )?(qa|quality assurance)$/.test(command)) {
     return runPhraseQA();
@@ -1990,11 +2092,28 @@ async function send(preview=false) {
   if (/^confirm (?:the )?(?:applied edits|segments you edited)$/.test(command)) {
     return reviewPhraseConfirmation([...appliedTargets.values()]);
   }
-  const confirmId=command.match(/^confirm segment #?(\d+)$/)?.[1];
-  if (confirmId && snap.nativePhrase) {
-    const row=snap.segments.find(item=>item.id===confirmId);
-    if (!row) throw Error('Segment #'+confirmId+' is outside the current results. Scan or reveal it first.');
-    return reviewPhraseConfirmation([row]);
+  const numbered=command.match(/^confirm (?:only )?segments? (?:numbers? )?((?:#?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|&)\s*)?)+)$/);
+  if (numbered && snap.nativePhrase) {
+    const ids=[...new Set(numbered[1].match(/\d+/g))];
+    const rows=ids.map(id=>snap.segments.find(row=>row.id===id));
+    if (rows.some(row=>!row)) throw Error('A requested segment is outside this view. Refresh Discovery.');
+    return reviewPhraseConfirmation(rows);
+  }
+  const resolve=command.match(/^resolve (?:the )?(?:(comment|thread|warning|qa issue) (?:on |in |for )?)?segment #?(\d+)$/);
+  if (resolve && snap.nativePhrase) {
+    const row=snap.segments.find(r=>r.id===resolve[2]);
+    if (!row) throw Error('That segment is outside this view.');
+    const showComments=async()=>{
+      const threads=await rpc('comments',{id:row.id});
+      if (!threads.length) return event('No open Phrase comments on segment '+row.id+'.');
+      const actions=threads.map(thread=>({label:'Resolve · '+String(thread.comments?.[0]?.text || thread.threadId).slice(0,70),
+        run:async()=>{await rpc('resolveComment',{before:row,threadId:thread.threadId});setQuestion(null);event('Comment resolved on segment '+row.id+'.');}}));
+      setQuestion({title:'Which comment should I resolve?',actions});
+    };
+    if (['comment','thread'].includes(resolve[1])) return showComments();
+    if (resolve[1]) return runPhraseQA();
+    return setQuestion({title:'What should I resolve on segment '+row.id+'?',actions:[
+      {label:'Phrase comment',run:showComments},{label:'QA finding',run:()=>runPhraseQA()}]});
   }
   if (/^(clear filters?|show all)[.!]?$/.test(lower)) {
     snap=await rpc('filter',{clear:true});
@@ -2085,7 +2204,17 @@ async function executeRequest(plan) {
     abort=null;
   }
   if (plan.revision!==revision) return;
-  if (plan.reviewRun) return receiveReviewBatch(plan,response);
+  if (plan.reviewRun) {
+    await validateChatContext();
+    if (!reviewCurrent(plan.reviewRun)) return;
+    const stale=plan.rows.filter(old=>!C.same(old,snap.segments.find(row=>row.id===old.id)));
+    if (stale.length) {
+      const ids=new Set(stale.map(row=>row.id));
+      for (const row of stale) plan.reviewRun.held.set(row.id,'Edited in Phrase while suggestions were being prepared. Refresh Discovery to review the saved target.');
+      plan={...plan,rows:plan.rows.filter(row=>!ids.has(row.id))};
+    }
+    return receiveReviewBatch(plan,response);
+  }
   if (response.editorAction) return executeEditorAction(response.editorAction,plan);
   const assistant=[response.answer,response.question?.prompt].filter(Boolean).join('\n');
   history.push({user:data.message,assistant});
@@ -2139,6 +2268,7 @@ set('attach',()=>attach());
 set('scan',async()=>{await refresh();event('Mounted rows refreshed.');});
 set('scanView',scanView);
 set('runDiscovery',runDiscovery);
+set('refreshDiscovery',runDiscovery);
 $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
   if(reviewRun)showStage(reviewRun,'Stopped','Verified changes are available in Change history.');
@@ -2294,6 +2424,7 @@ const sourcePanel=globalThis.CATSourcePanel.create({
     if (discardConnectedContent===true) {
       clearProposals();
       savedProposalDrafts.clear();
+  separateRepetitions.clear();
       $('messages').replaceChildren(); $('chatHistory').hidden=true; $('chatHistory').open=false;
     } else {
       for (const edit of proposals) {

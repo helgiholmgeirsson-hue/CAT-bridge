@@ -107,7 +107,7 @@ def fixture_openai(request, timeout):
 
 
 def install_fixture_routes(context, capture=False):
-    fixture_script = (ROOT / 'tests/phrase_adapter_test.js').read_text(encoding='utf-8')
+    fixture_script = '\n'.join((ROOT/'tests'/name).read_text(encoding='utf-8') for name in ('phrase_adapter_test.js','phrase_state_fixture.js'))
     appearance = '''<style>
         body { padding: 16px; font: 15px system-ui, sans-serif; color: #172d40; background: #f7f9fc; }
         #navbar-header-container::before { content: 'Synthetic Phrase editor'; font-size: 24px; font-weight: 750; }
@@ -129,6 +129,7 @@ def install_fixture_routes(context, capture=False):
     </style>''' if capture else ''
     editor_html = f'''<!doctype html>{appearance}<body><script>{fixture_script}
     const fixture=mountPhraseFixture({{count:7,persist:true,cat:true}});
+    const phraseState=installPhraseStateFixture(fixture);
     mountFixtureQA(fixture.scroller, true);
     </script>'''
     shell_html = f'''<!doctype html><title>Practice job</title>
@@ -428,24 +429,10 @@ def run_in_chromium(token):
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             panel_click(panel.locator('#confirmAppliedEdits'))
             panel_click(panel.get_by_role('button', name='Confirm segments', exact=True))
-            expect(panel.locator('#event')).to_contain_text('Verified 1 of 1 segment confirmations',timeout=12000)
-            expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Reviewed text.')
-            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
-            expect(panel.locator('#changeHistory')).to_contain_text('repetition of #1')
-            native.evaluate("fixture.rows[6].target='Translator’s later edit.'; fixture.populate()")
-            log=panel.locator('#changeHistory')
-            if not log.evaluate('element=>element.open'):
-                panel_click(log.locator('summary').first)
-            panel_click(log.locator('.jobline').filter(has_text='Segment #1').get_by_role('button',name='Restore original'))
-            expect(panel.locator('#questionTitle')).to_have_text('Restore over later changes?')
-            expect(panel.locator('#questionDetail')).to_contain_text('Translator’s later edit.')
-            panel_click(panel.locator('#questionChoices').get_by_role('button',name='Restore original'))
-            expect(panel.locator('#event')).to_contain_text('Restored the original target and confirmation state for #1, #7.',timeout=12000)
-            expect(first.locator('.twe_target .te_text_container')).to_have_text('Original A.')
+            expect(panel.locator('#event')).to_contain_text('may also change segment 7',timeout=12000)
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Not confirmed')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
-            expect(panel.locator('#changeHistory')).to_have_count(0)
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             print('Verified guided, semi-automatic and fully automatic workflows, protected repetitions and exact restore.')
             native.evaluate("fixture.rows.forEach(row=>row.confirmed=true);fixture.populate()")

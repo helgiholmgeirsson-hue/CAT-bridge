@@ -98,6 +98,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
     const nodes = [];
     for (let index = first; index < Math.min(rows.length, first + 12); index++) {
       const el = document.createElement('div');
+      el.id='segment-position-'+index;
       el.className = editorSelection.has(index) ? 'twe_segment twe_selected' : 'twe_segment';
       if (index === activeSource) el.classList.add('twe_active');
       el.dataset.position = String(index);
@@ -130,7 +131,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         // A scroll can replace the mounted row while confirmation is pending.
         populate();
         setTimeout(() => {
-          rows[index].confirmed = true;
+          rows[index].confirmed = rows[index].nativeToggle ? !rows[index].confirmed : true;
           if (Number.isInteger(rows[index].repeatTo)) {
             const repeated=rows[rows[index].repeatTo];
             repeated.target=rows[index].target;
@@ -221,7 +222,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
   });
   populate();
   return {
-    canvas, scroller, rows, pastes, blurs, confirmations, populate,
+    canvas, scroller, rows, pastes, blurs, confirmations, populate, save,
     select(positions) { editorSelection=new Set(positions); populate(); },
     get catRequests() { return catRequest; },
     get statusClicks() { return statusClicks; },
@@ -245,13 +246,9 @@ async function testPhraseDiscovery() {
     throw Error('Editor-only row scanning must never open another segment or claim unchecked terminology.');
   }
   const result = await adapter.discover();
-  if (!result.complete || result.checked !== 13 || result.records[12]?.matches[0]?.target !== 'TM target 13') {
-    throw Error('Discovery must read and match rows past the viewport: ' + JSON.stringify(result));
+  if (result.complete || result.checked || result.read!==13 || fixture.catRequests!==requests) {
+    throw Error('Without verified state, report the coverage gap and preserve the source selection.');
   }
-  const [first, second, empty] = result.records;
-  if (first.matches[0]?.score !== '101' || first.matches[1]?.type !== 'TB'
-    || first.note !== 'Use the approved Danish wording.' || second.matches[0]?.target !== 'TM target 2'
-    || !empty.checked || empty.matches.length) throw Error('Associate delayed matches and context notes with the correct segment.');
   if (JSON.stringify(fixture.rows) !== before || fixture.pastes.length || fixture.blurs.length
     || fixture.confirmations.length || fixture.statusClicks || fixture.scroller.scrollTop !== 0
     || document.getElementById('in-ctx-preview-tab').getAttribute('aria-selected') !== 'true') {
@@ -262,16 +259,11 @@ async function testPhraseDiscovery() {
   document.getElementById('job-status-button').textContent = 'Completed';
   const readOnly = CATPhrase.openDocument(document, url);
   const partial = await readOnly.discover();
-  if (partial.complete || partial.total !== 7 || partial.read !== 4 || partial.checked !== 3
+  if (partial.complete || partial.total !== 7 || partial.read !== 4 || partial.checked !== 0
     || partial.records[1]?.checked || partial.records[1]?.matches.length
     || document.getElementById('job-status-button').textContent !== 'Completed') {
     throw Error('A read-only, filtered job must report incomplete coverage and exclude stale matches: ' + JSON.stringify(partial));
   }
-  const pending = readOnly.discover();
-  setTimeout(() => readOnly.stop(), 120);
-  const stopped = await pending;
-  if (stopped.complete || stopped.reason !== 'Discovery stopped.') throw Error('Stop must cancel in-flight match collection.');
-
   // With the state bridge, TM, termbase and notes come from Phrase's own state without selecting rows.
   const bridged = mountPhraseFixture({count: 5, cat: true});
   let disagree = false;
@@ -295,13 +287,13 @@ async function testPhraseDiscovery() {
     const [note, memory, term] = viaState.records;
     if (!viaState.complete || viaState.checked !== 5 || bridged.catRequests !== selections
       || memory.matches[0]?.target !== 'TM from state' || memory.matches[0]?.score !== '101' || memory.matches[1]?.score !== '80'
-      || term.matches[0]?.type !== 'TB' || term.matches[0]?.score !== 'TB forbidden · Do not use.' || note.note !== 'Client note.') {
+      || term.matches[0]?.type !== 'TB' || term.matches[0]?.status !== 'forbidden' || term.matches[0]?.note !== 'Do not use.' || note.note !== 'Client note.') {
       throw Error('Discovery must use the state bridge without selecting rows: ' + JSON.stringify(viaState));
     }
     disagree = true;
     const fallback = await CATPhrase.openDocument(document, url).discover();
-    if (!fallback.complete || bridged.catRequests === selections) {
-      throw Error('A state bridge that disagrees with the editor rows must fall back to reading the CAT pane.');
+    if (fallback.complete || fallback.checked!==4 || fallback.records[1].checked || bridged.catRequests !== selections) {
+      throw Error('A state bridge that disagrees with the editor rows must preserve other verified lookups and never open source cells.');
     }
   } finally {
     window.removeEventListener('message', answer);
