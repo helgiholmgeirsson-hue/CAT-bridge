@@ -90,6 +90,9 @@ EDITOR_TOOLS = {
         editor_tool('open_phrase_segment', 'Reveal one explicitly requested segment in Phrase.',
                     {'id': {'type': 'string', 'description': 'The segment number.'}}),
         editor_tool('run_phrase_qa', 'Start a new native QA scan in the attached Phrase job.', {}),
+        editor_tool('refresh_phrase_discovery', 'Refresh the attached job and its evidence after a saved manual edit.', {}),
+        editor_tool('resolve_phrase_comment', 'Resolve an explicitly requested comment on a specific segment. The extension identifies the actual thread.',
+                    {'id': {'type': 'string', 'description': 'The segment number.'}}),
         editor_tool('confirm_phrase_segments', 'Open confirmation review for precisely scoped Phrase segments.',
                     {'scope': {'type': 'string', 'enum': ['selected', 'applied', 'numbered']},
                      'ids': {'type': 'array', 'items': {'type': 'string'},
@@ -118,8 +121,14 @@ def editor_action_scope(d, context):
         scope.update({name: ids, name + 'Count': count})
     scope['reviewLimitExceeded'] = controls.get('reviewLimitExceeded') is True
     context['editorControls'] = scope
+    writable = job.get('writable', job.get('status') == 'Accepted') is True
+    optional = {'refresh_phrase_discovery','resolve_phrase_comment'}
+    advertised = controls.get('capabilities', [])
+    if not isinstance(advertised,list) or not all(isinstance(t,str) and t in optional for t in advertised):
+        raise ValueError('Unsupported editor capability.')
     return {name: definition for name, definition in EDITOR_TOOLS.items()
-            if name != 'confirm_phrase_segments' or job.get('writable', job.get('status') == 'Accepted') is True}
+            if (name not in optional or name in advertised) and
+               (writable or name not in ('confirm_phrase_segments','resolve_phrase_comment'))}
 
 
 def segment_number(value):
@@ -129,9 +138,9 @@ def segment_number(value):
 def editor_call_result(call, tools, context):
     args = call.arguments
     valid = call.name in tools and isinstance(args, dict)
-    if valid and call.name == 'run_phrase_qa':
+    if valid and call.name in ('run_phrase_qa','refresh_phrase_discovery'):
         valid = not args
-    elif valid and call.name == 'open_phrase_segment':
+    elif valid and call.name in ('open_phrase_segment','resolve_phrase_comment'):
         valid = set(args) == {'id'} and segment_number(args['id'])
     elif valid and call.name == 'confirm_phrase_segments':
         ids = args.get('ids')

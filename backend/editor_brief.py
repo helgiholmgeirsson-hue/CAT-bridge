@@ -178,6 +178,10 @@ is unavailable and the choice is material, leave that segment open with the reas
 OPERATOR = """When the current user requests a native Phrase action that has a supplied
 tool, call the tool. For example, "Could you run the editor's built-in checks now?"
 requests run_phrase_qa. A question about what QA does asks for an explanation.
+Use refresh_phrase_discovery when the translator asks to rescan a saved manual edit.
+Use resolve_phrase_comment only when the translator explicitly asks to resolve a comment
+or thread on an identified segment. If "resolve" could mean a QA warning or a comment,
+ask which one. Never dismiss a warning to satisfy a request about a comment.
 Use open_phrase_segment to bring a named segment into view. For confirmations,
 "the ones I selected" refers to selected and "the targets you just applied" refers
 to applied. Use numbered only for explicitly requested segment numbers. Ask for

@@ -52,7 +52,7 @@ def fixture_model(messages, tools):
     instruction = request['instruction']
     if instruction in (CONFIRM_COMMAND, REVEAL_COMMAND, QA_COMMAND):
         assert set(tool['name'] for tool in tools) == {
-            'confirm_phrase_segments', 'open_phrase_segment', 'run_phrase_qa',
+            'confirm_phrase_segments', 'open_phrase_segment', 'run_phrase_qa', 'resolve_phrase_comment', 'refresh_phrase_discovery',
         }
         if instruction == CONFIRM_COMMAND:
             assert context['editorControls']['applied'] == ['1']

@@ -170,6 +170,19 @@ class PairingTests(unittest.TestCase):
                     server, 'openai_json', return_value=server.EditorCall(name, args)):
                 self.assertEqual(self.post('/chat', body=json.dumps(payload))[0], 502)
 
+    def test_new_chat_actions_follow_editor_capabilities(self):
+        payload={'message':'Resolve the comment on segment 2.', 'mode':'api','authorized':True,'segments':[],
+                 'jobContext':{'editor':'Phrase','status':'New','writable':True},
+                 'editorControls':{'selected':[],'selectedCount':0,'applied':[],'appliedCount':0,
+                                   'capabilities':['resolve_phrase_comment','refresh_phrase_discovery']}}
+        with patch.object(server,'openai_json',return_value=server.EditorCall('resolve_phrase_comment',{'id':'2'})):
+            self.assertEqual(self.post('/chat',body=json.dumps(payload))[1]['editorAction'],
+                             {'name':'resolve_phrase_comment','id':'2'})
+            payload['jobContext']['writable']=False
+            self.assertEqual(self.post('/chat',body=json.dumps(payload))[0],502)
+        with patch.object(server,'openai_json',return_value=server.EditorCall('refresh_phrase_discovery',{})):
+            self.assertEqual(self.post('/chat',body=json.dumps(payload))[1]['editorAction'],{'name':'refresh_phrase_discovery'})
+
     def test_chat_discards_suggestions_that_repeat_the_current_target(self):
         row = {'id': '1', 'source': 'NIGHT SHIFT', 'target': 'NIGHT SHIFT',
                'locked': False, 'confirmed': False, 'tagged': False}

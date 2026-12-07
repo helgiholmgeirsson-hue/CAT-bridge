@@ -1947,6 +1947,21 @@ function captureEditorScope() {
   return {tab, view:snap.viewSignature, rows, selected:chosen(), applied};
 }
 
+async function resolveSegmentComment(row) {
+  if (!row?.nativeId || row.readOnly!==false || row.locked!==false) throw Error('Choose a writable segment with a Phrase comment.');
+  const threads=await rpc('comments',{id:row.id});
+  if (!threads.length) return event('No open Phrase comments on segment '+row.id+'.');
+  const resolve=async thread=>{
+    await rpc('resolveComment',{before:row,threadId:thread.threadId});
+    setQuestion(null);
+    event('Comment resolved on segment '+row.id+'.');
+  };
+  if (threads.length===1) return resolve(threads[0]);
+  setQuestion({title:'Which comment should I resolve?',actions:threads.map(thread=>({
+    label:String(thread.comments?.[0]?.text || thread.threadId).slice(0,100),run:()=>resolve(thread),
+  }))});
+}
+
 async function executeEditorAction(action,plan) {
   const scope=plan.editorScope;
   if (!scope || !snap?.nativePhrase || scope.tab!==tab) throw Error('The Phrase action has no attached job.');
@@ -1959,6 +1974,12 @@ async function executeEditorAction(action,plan) {
   const remember=assistant=>history.push({user:plan.data.message,assistant});
   let report;
   switch (action.name) {
+    case 'refresh_phrase_discovery': return runDiscovery();
+    case 'resolve_phrase_comment': {
+      const row=scope.rows.find(r=>r.id===action.id);
+      if (!row || !C.same(row,snap.segments.find(r=>r.id===action.id))) throw Error('The requested segment changed. Refresh Discovery.');
+      return resolveSegmentComment(row);
+    }
     case 'open_phrase_segment': {
       const row=scope.rows.find(item=>item.id===action.id);
       if (!row) throw Error('That segment is outside the current editor results. Scan the Phrase view first.');
@@ -2006,6 +2027,7 @@ async function beginRequest(message,rows,mode,{warnings,qaReview,automatic,chat=
     plan.returnQuestion=question;
     const scope=plan.editorScope=captureEditorScope();
     plan.data.editorControls={
+      capabilities:['refresh_phrase_discovery',...(snap.segments.some(row=>row.nativeId && row.readOnly===false)?['resolve_phrase_comment']:[])],
       selected:scope.selected.slice(0,30).map(row=>row.id), selectedCount:scope.selected.length,
       applied:scope.applied.slice(0,30).map(row=>row.id), appliedCount:scope.applied.length,
       reviewLimitExceeded,
@@ -2130,13 +2152,7 @@ async function send(preview=false) {
   if (resolve && snap.nativePhrase) {
     const row=snap.segments.find(r=>r.id===resolve[2]);
     if (!row) throw Error('That segment is outside this view.');
-    const showComments=async()=>{
-      const threads=await rpc('comments',{id:row.id});
-      if (!threads.length) return event('No open Phrase comments on segment '+row.id+'.');
-      const actions=threads.map(thread=>({label:'Resolve · '+String(thread.comments?.[0]?.text || thread.threadId).slice(0,70),
-        run:async()=>{await rpc('resolveComment',{before:row,threadId:thread.threadId});setQuestion(null);event('Comment resolved on segment '+row.id+'.');}}));
-      setQuestion({title:'Which comment should I resolve?',actions});
-    };
+    const showComments=()=>resolveSegmentComment(row);
     if (['comment','thread'].includes(resolve[1])) return showComments();
     if (resolve[1]) return runPhraseQA();
     return setQuestion({title:'What should I resolve on segment '+row.id+'?',actions:[

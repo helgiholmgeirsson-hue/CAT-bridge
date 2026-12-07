@@ -50,7 +50,7 @@ After sign-in and Discovery, **Not now** continues directly to suggestions. Choo
 
 **Run Phrase QA** uses the warnings pane inside Phrase. CAT Bridge reads the findings, loads additional results when available, and prepares eligible target fixes. After applying QA fixes, it reruns Phrase QA and verifies the result before confirming the affected targets. A warning can be accepted as a project exception when CAT Bridge can cite the exact supporting project rule or approved term and verify the native Ignore action after a rerun. Unresolved and newly flagged work stays available in Phrase. QA can correct already confirmed targets. Edits to text beside known inline tags are available when the exact bounded change preserves the tags. Locked, read-only and incompatible rows remain available as Discovery context. **Ready for your review** requires full coverage of the job, confirmed targets and no unresolved findings.
 
-Chat can reveal a named segment, run native Phrase QA, or open the confirmation review for selected, applied, or numbered segments. For example, ask “Could you confirm the targets we just applied?” CAT Bridge shows the intended segments and reports the count Phrase verifies. Review and automatic editing use the existing controls.
+Chat can refresh Discovery after a saved edit, resolve a requested comment, reveal a named segment, run native Phrase QA, or open the confirmation review for selected, applied, or numbered segments. For example, ask “Could you confirm the targets we just applied?” CAT Bridge shows the intended segments and reports the count Phrase verifies. Review and automatic editing use the existing controls.
 
 ## Local test bundle
 
