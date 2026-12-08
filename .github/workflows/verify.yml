@@ -31,6 +31,7 @@ jobs:
       - name: Run core and backend tests
         run: |
           node tests/core.test.js
+          node tests/phrase_state.test.js
           python -m unittest discover -s tests -p 'test_*.py'
       - name: Install Chromium test dependencies
         run: |

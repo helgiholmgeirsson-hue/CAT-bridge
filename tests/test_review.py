@@ -70,6 +70,17 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(record['evidence'][0]['url'],page['url'])
                 self.assertEqual(record['evidence'][0]['line'],2)
 
+    def test_comment_resolution_requires_evidence_in_both_thread_and_saved_target(self):
+        row=segment('1')
+        request={**data([row]), 'commentThread':['Please use the approved target.']}
+        decision={'action':'resolve','reason':'The target matches.','commentQuote':'approved target','targetQuote':row['target']}
+        for change, expected in [({},'resolve'),({'targetQuote':'unseen'},'ask'),({'commentQuote':'unseen'},'ask'),
+                                 ({'action':'edit','target':row['target']},'ask')]:
+            with patch.object(server,'openai_json',return_value={**decision,**change}):
+                self.assertEqual(server.ai(request)['commentDecision']['action'],expected)
+        with self.assertRaises(ValueError):
+            server.ai({**request,'commentThread':[]})
+
     def test_native_exception_needs_an_exact_warning_and_project_rule(self):
         row = segment('1')
         rule = 'The approved product name stays in English.'

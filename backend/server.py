@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from discovery import discover_links, read_assignment_email, read_pdf_request, safe_url
-from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
+from editor_brief import AUTOMATIC, COMMENT_REVIEW, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
 ROOT=Path(__file__).parent
 TOKEN=secrets.token_urlsafe(32)
 OPENAI_MODEL=os.getenv('CATBRIDGE_MODEL','gpt-6.2-astra')
@@ -89,7 +89,10 @@ EDITOR_TOOLS = {
     tool['name']: tool for tool in (
         editor_tool('open_phrase_segment', 'Reveal one explicitly requested segment in Phrase.',
                     {'id': {'type': 'string', 'description': 'The segment number.'}}),
-        editor_tool('run_phrase_qa', 'Start a new native QA scan in the attached Phrase job.', {}),
+        editor_tool('run_phrase_qa', 'Run native Phrase QA and handle findings and open discussions according to the working mode.', {}),
+        editor_tool('refresh_phrase_discovery', 'Refresh the attached job and its evidence after a saved manual edit.', {}),
+        editor_tool('resolve_phrase_comment', 'Assess and address a requested discussion on one segment. The extension verifies the saved target or asks for the missing decision before resolving.',
+                    {'id': {'type': 'string', 'description': 'The segment number.'}}),
         editor_tool('confirm_phrase_segments', 'Open confirmation review for precisely scoped Phrase segments.',
                     {'scope': {'type': 'string', 'enum': ['selected', 'applied', 'numbered']},
                      'ids': {'type': 'array', 'items': {'type': 'string'},
@@ -118,8 +121,14 @@ def editor_action_scope(d, context):
         scope.update({name: ids, name + 'Count': count})
     scope['reviewLimitExceeded'] = controls.get('reviewLimitExceeded') is True
     context['editorControls'] = scope
+    writable = job.get('writable', job.get('status') == 'Accepted') is True
+    optional = {'refresh_phrase_discovery','resolve_phrase_comment'}
+    advertised = controls.get('capabilities', [])
+    if not isinstance(advertised,list) or not all(isinstance(t,str) and t in optional for t in advertised):
+        raise ValueError('Unsupported editor capability.')
     return {name: definition for name, definition in EDITOR_TOOLS.items()
-            if name != 'confirm_phrase_segments' or job.get('status') == 'Accepted'}
+            if (name not in optional or name in advertised) and
+               (writable or name not in ('confirm_phrase_segments','resolve_phrase_comment'))}
 
 
 def segment_number(value):
@@ -129,9 +138,9 @@ def segment_number(value):
 def editor_call_result(call, tools, context):
     args = call.arguments
     valid = call.name in tools and isinstance(args, dict)
-    if valid and call.name == 'run_phrase_qa':
+    if valid and call.name in ('run_phrase_qa','refresh_phrase_discovery'):
         valid = not args
-    elif valid and call.name == 'open_phrase_segment':
+    elif valid and call.name in ('open_phrase_segment','resolve_phrase_comment'):
         valid = set(args) == {'id'} and segment_number(args['id'])
     elif valid and call.name == 'confirm_phrase_segments':
         ids = args.get('ids')
@@ -260,7 +269,8 @@ def claude_response(body, key, timeout):
             429: 'Anthropic reported a usage or rate limit. Check API billing and limits before retrying.',
             529: 'Anthropic is temporarily overloaded. Try again shortly.',
         }
-        code = 'api_key_invalid' if error.code == 401 else 'api_http_error'
+        code = {401:'api_key_invalid', 403:'api_access_denied', 404:'api_model_unavailable',
+                429:'api_rate_limited'}.get(error.code, 'api_http_error')
         raise ProviderError(code, guidance.get(error.code, f'Anthropic returned HTTP {error.code}.')) from None
     except (OSError, ValueError):
         raise ProviderError('api_unreachable', 'The backend could not connect to Anthropic or read its response.') from None
@@ -300,13 +310,26 @@ def provider_response(body, key, timeout):
         with OPENAI_HTTP.open(request, timeout=timeout) as response:
             response_data = json.load(response)
     except urllib.error.HTTPError as error:
+        if error.code == 429:
+            with error:
+                try:
+                    payload = json.loads(error.read(8192))
+                except (ValueError, OSError):
+                    payload = None
+            details = payload.get('error') if isinstance(payload, dict) else None
+            identifiers = (details.get('code'), details.get('type')) if isinstance(details, dict) else ()
+            if any(value in ('insufficient_quota', 'billing_hard_limit_reached', 'usage_limit_reached')
+                   for value in identifiers):
+                raise ProviderError('api_quota_exhausted', 'The OpenAI API project has reached its usage limit. Check its billing and usage limits.') from None
+            if any(value in ('rate_limit_exceeded', 'rate_limit_error', 'rate_limit_reached') for value in identifiers):
+                raise ProviderError('api_rate_limited', 'OpenAI reached a temporary request or token rate limit. Retry this batch shortly.') from None
+            raise ProviderError('api_usage_or_rate_limit', 'OpenAI reported a usage or rate limit. Check API billing and project limits if it persists.') from None
         guidance = {
             401: 'OpenAI rejected the API key. Enter a valid key in CAT Bridge Setup.',
             403: 'OpenAI denied access. Check the key’s project permissions and model access.',
             404: 'OpenAI could not find the configured model. Check CATBRIDGE_MODEL and your project’s model access.',
-            429: 'OpenAI reported a usage or rate limit. Check API billing and project limits before retrying.',
         }
-        code = 'api_key_invalid' if error.code == 401 else 'api_http_error'
+        code = {401:'api_key_invalid', 403:'api_access_denied', 404:'api_model_unavailable'}.get(error.code, 'api_http_error')
         raise ProviderError(code, guidance.get(error.code, f'OpenAI returned HTTP {error.code}.')) from None
     except (OSError, ValueError):
         raise ProviderError('api_unreachable', 'The backend could not connect to OpenAI or read its response.') from None
@@ -382,9 +405,9 @@ def matching_evidence(items, segment, context, guidance):
     for row in context.get('catEvidence', []):
         if row['id'] != segment['id']:
             continue
-        details.append(('note', row['note']))
+        details.append(({'type': 'note'}, row['note']))
         for match in row['matches']:
-            details.extend((match['type'], match[key]) for key in ('source', 'target'))
+            details.extend((match, match[key]) for key in ('source', 'target', 'note') if match.get(key))
     references = context.get('referenceEvidence', [])
     evidence = []
     seen = set()
@@ -397,7 +420,9 @@ def matching_evidence(items, segment, context, guidance):
         excerpt = excerpt.strip()
         if not 2 <= len(excerpt) <= 300 or (kind, excerpt) in seen:
             continue
-        resource = next((label for label, text in details if excerpt in text), None) if kind == 'cat' else None
+        candidates = [label for label, text in details if excerpt in text and
+                      (not item.get('matchId') or item['matchId'] == label.get('matchId'))] if kind == 'cat' else []
+        resource = candidates[0] if candidates and all(label == candidates[0] for label in candidates) else None
         match = next((text for text in passages.get(kind, []) if isinstance(text, str) and excerpt in text), None)
         cited = None
         if kind == 'reference':
@@ -417,7 +442,8 @@ def matching_evidence(items, segment, context, guidance):
             continue
         citation = {'kind': kind, 'excerpt': excerpt}
         if resource:
-            citation['resource'] = resource
+            citation['resource'] = resource['type']
+            citation.update({key: resource[key] for key in ('name','score','status','matchId') if resource.get(key) and (key!='score' or resource['type']=='TM')})
         if cited:
             citation.update(cited)
         elif kind == 'reference':
@@ -447,8 +473,21 @@ def cat_evidence(value, segment_ids):
                 raise ValueError('Invalid CAT match')
             if match['type'] not in ('TM', 'TB', 'NT') or len(match['score']) > 80 or any(len(match[key]) > 170 for key in ('source', 'target')):
                 raise ValueError('Invalid CAT match')
-            cleaned.append({key: match[key] for key in fields})
-        evidence.append({'id': row['id'], 'note': note, 'matches': cleaned})
+            clean = {key: match[key] for key in fields}
+            for key, limit in (('name',120), ('status',80), ('note',300), ('matchId',64)):
+                if key in match:
+                    if not isinstance(match[key], str) or len(match[key]) > limit:
+                        raise ValueError('Invalid CAT match metadata')
+                    clean[key] = match[key]
+            if match.get('caseSensitive') is True:
+                clean['caseSensitive'] = True
+            cleaned.append(clean)
+        item = {'id': row['id'], 'note': note, 'matches': cleaned}
+        if row.get('lookup') in ('checked', 'partial'):
+            item['lookup'] = row['lookup']
+        if row.get('truncated') is True:
+            item['truncated'] = True
+        evidence.append(item)
         seen.add(row['id'])
     return evidence
 
@@ -575,6 +614,31 @@ def review_decisions(result, segments, edits, missed):
     return records
 
 
+def comment_decision(result, segment, messages, research_unresolved):
+    if not isinstance(result, dict):
+        raise ProviderError('api_response_invalid', 'The AI returned an incomplete comment assessment.')
+    action = result.get('action')
+    reason = result.get('reason')
+    reason = reason.strip()[:1200] if isinstance(reason, str) else ''
+    pending = {'action': 'ask', 'reason': reason or 'The discussion needs a translator decision.'}
+    question = follow_up(result.get('question'))
+    if question:
+        pending['question'] = question
+    if research_unresolved or action not in ('edit', 'resolve') or not reason:
+        return pending
+    target = segment['target'] if action == 'resolve' else result.get('target')
+    quote, proof = result.get('commentQuote'), result.get('targetQuote')
+    if (not isinstance(target, str) or not target.strip() or len(target) > 20000 or
+            not all(isinstance(s, str) and 1 <= len(s.strip()) <= 500 for s in (quote, proof)) or
+            not any(quote in message for message in messages) or proof not in target or
+            (action == 'edit' and (target == segment['target'] or segment['locked'] is not False))):
+        return pending
+    decision = {'action': action, 'reason': reason, 'commentQuote': quote, 'targetQuote': proof}
+    if action == 'edit':
+        decision['target'] = target
+    return decision
+
+
 def ai(d):
     if d.get('authorized') is not True: raise ValueError('Explicit authorization required for external AI.')
     context={k:d.get(k) for k in (
@@ -586,7 +650,15 @@ def ai(d):
         if len(json.dumps(context[k],ensure_ascii=False))>50000: raise ValueError('Context too large')
     workflow = d.get('workflow')
     guidance = WORKFLOW_GUIDANCE.get(workflow) if isinstance(workflow, str) else None
-    tools = editor_action_scope(d, context)
+    if workflow == 'Unknown' and (not isinstance(context['jobContext'], dict) or context['jobContext'].get('editor') != 'Phrase'):
+        guidance = None
+    comments = d.get('commentThread')
+    if comments is not None:
+        if (len(d['segments']) != 1 or not isinstance(comments, list) or not 1 <= len(comments) <= 50 or
+                not all(isinstance(text, str) for text in comments) or sum(map(len, comments)) > 12000):
+            raise ValueError('Choose one complete Phrase discussion.')
+        context['commentThread'] = comments
+    tools = {} if comments is not None else editor_action_scope(d, context)
     system = SYSTEM + '\n\n' + (guidance or 'The assigned linguistic workflow is unknown. Limit linguistic work to questions.')
     if d.get('interactive') is True:
         system += '\n\n' + FOLLOW_UP
@@ -601,6 +673,8 @@ def ai(d):
     full = isinstance(job, dict) and isinstance(job.get('discovery'), dict) and job['discovery'].get('mode') == 'full'
     if full:
         system += '\n\n' + RESEARCH
+    if comments is not None:
+        system += '\n\n' + COMMENT_REVIEW
     def evaluate():
         return model_json([
             {'role': 'system', 'content': system},
@@ -615,6 +689,9 @@ def ai(d):
         context['researchUnresolved'] = sorted(missed)
         system += '\nThe public lookup is complete. Return the final review using the available sources.'
         result = evaluate()
+    if comments is not None:
+        decision = comment_decision(result, d['segments'][0], comments, bool(missed))
+        return {'answer': '', 'proposals': [], 'mode': 'api', 'commentDecision': decision}
     if isinstance(result, EditorCall):
         return editor_call_result(result, tools, context)
     if not isinstance(result,dict) or not isinstance(result.get('answer'),str) or not isinstance(result.get('proposals'),list): raise ValueError('Invalid AI response shape')
@@ -625,11 +702,12 @@ def ai(d):
         return {'answer': result['answer'][:20000], 'proposals': [], 'mode': 'api', 'question': question}
     allowed={s['id']:s for s in d['segments']}; out=[]; seen=set()
     qa_ids = {item.get('id') for item in (context.get('qaWarnings') or []) if isinstance(item, dict) and isinstance(item.get('id'), str)}
+    read_only_preview = (review and isinstance(job,dict) and job.get('editor')=='Phrase' and job.get('writable') is False)
     for p in result['proposals']:
         if not isinstance(p,dict) or not all(isinstance(p.get(k),str) for k in ('id','target','reason')): continue
         s=allowed.get(p['id']);
         if (guidance is None or not s or s['locked'] is not False or
-                (s['confirmed'] is not False and not (s['confirmed'] is True and p['id'] in qa_ids)) or
+                (s['confirmed'] is not False and not (s['confirmed'] is True and (p['id'] in qa_ids or read_only_preview))) or
                 (s['tagged'] is not False and not s.get('editableText')) or p['id'] in seen or p['id'] in missed or
                 not p['target'].strip() or len(p['target'])>20000 or not p['reason'].strip()): continue
         if p['target'] == s['target']:

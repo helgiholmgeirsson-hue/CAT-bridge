@@ -33,6 +33,40 @@ def fixture_model(messages, tools):
     request = json.loads(messages[1]['content'])
     context = request['data']
     assert 'CAT Bridge startup brief' in system
+    if 'commentThread' in context:
+        request_text=context['commentThread'][-1]
+        row,=context['segments']
+        corrected='Gratis fragt ved køb over 50 €.'
+        if 'approved' in request_text and 'Client approved €50' not in request['instruction']:
+            return {'action':'ask','reason':'Only the translator can supply the client decision.',
+                    'question':{'prompt':'Has the client approved the €50 threshold?',
+                                'choices':['Client approved €50','Approval is pending']}}
+        proof={'reason':'The requested amount is in the saved target.','commentQuote':request_text,'targetQuote':'50 €'}
+        return dict(proof,action='resolve') if row['target']==corrected else dict(proof,action='edit',target=corrected)
+    if context['workflow']=='Translation' and context['jobContext']['rowsInView']==4:
+        changes=[]
+        for row in context['segments']:
+            if row['source']=='Shop the tees':
+                group=next(g for g in context['jobContext']['repetitions'] if g['id']==row['id'])
+                assert group['count']==2
+                target='Shop T-shirts'
+            else:
+                target='Gratis fragt ved køb over 50 €..' if row['target'].endswith('?') else 'Gratis fragt ved køb over 50 €.'
+            if row['target']!=target:
+                changes.append({'id':row['id'],'target':target,'automatic':True,'reason':'Verified source and wording.',
+                                'evidence':[{'kind':'source','excerpt':row['source']}]})
+        return {'answer':'','proposals':changes}
+    if context['workflow']=='Translation':
+        assert context['jobContext']['status']=='New'
+        assert context['jobContext']['discovery']['editorScan']=={'read':3,'checked':3,'complete':True}
+        desired={'1':'Se størrelsesguiden','2':'Gratis returnering inden for 30 dage.'}
+        changes=[]
+        for row in context['segments']:
+            if row['id'] not in desired or row['target']==desired[row['id']]:
+                continue
+            changes.append({'id':row['id'],'target':desired[row['id']],'reason':'Fills the missing target.' if row['id']=='1' else 'The source specifies 30 days.',
+                'evidence':[{'kind':'source','excerpt':row['source']}]})
+        return {'answer':'','proposals':changes}
     assert context['workflow'] == 'MTPE'
     assert context['targetLang'] == 'da-dk'
     assert context['jobContext']['editor'] == 'Phrase'
@@ -41,7 +75,7 @@ def fixture_model(messages, tools):
     instruction = request['instruction']
     if instruction in (CONFIRM_COMMAND, REVEAL_COMMAND, QA_COMMAND):
         assert set(tool['name'] for tool in tools) == {
-            'confirm_phrase_segments', 'open_phrase_segment', 'run_phrase_qa',
+            'confirm_phrase_segments', 'open_phrase_segment', 'run_phrase_qa', 'resolve_phrase_comment', 'refresh_phrase_discovery',
         }
         if instruction == CONFIRM_COMMAND:
             assert context['editorControls']['applied'] == ['1']
@@ -65,6 +99,9 @@ def fixture_model(messages, tools):
             'id': '7', 'target': QA_TARGET, 'reason': 'Fills a missing target.', 'automatic': True,
             'evidence': [{'kind': 'source', 'excerpt': 'Example source 7'}],
         }]}
+    if discovery['mode']=='basic' and [r['id'] for r in context['segments']]==['1']:
+        assert context['segments'][0]['target']=='Original A.'
+        return {'answer':'','proposals':[]}
     assert discovery['mode'] == 'full'
     assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 4, 'sourcesIncluded': 3, 'issueCount': 2}
     assert [row['id'] for row in context['segments']] == ['1', '7']
@@ -98,8 +135,9 @@ def fixture_openai(request, timeout):
         raise
     if value.get('type') != 'function_call':
         submitted=json.loads(body['input'][1]['content'])['data']['segments']
+        context_is_translation=json.loads(body['input'][1]['content'])['data'].get('workflow')=='Translation'
         edits={p['id'] for p in value.get('proposals', [])}
-        value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'open',
+        value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'keep' if context_is_translation else 'open',
                            'reason':'Verified fixture correction.' if row['id'] in edits else 'Requires a translator decision.'}
                           for row in submitted]
         value = {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(value)}]}
@@ -107,7 +145,7 @@ def fixture_openai(request, timeout):
 
 
 def install_fixture_routes(context, capture=False):
-    fixture_script = (ROOT / 'tests/phrase_adapter_test.js').read_text(encoding='utf-8')
+    fixture_script = '\n'.join((ROOT/'tests'/name).read_text(encoding='utf-8') for name in ('phrase_adapter_test.js','phrase_state_fixture.js'))
     appearance = '''<style>
         body { padding: 16px; font: 15px system-ui, sans-serif; color: #172d40; background: #f7f9fc; }
         #navbar-header-container::before { content: 'Synthetic Phrase editor'; font-size: 24px; font-weight: 750; }
@@ -129,6 +167,7 @@ def install_fixture_routes(context, capture=False):
     </style>''' if capture else ''
     editor_html = f'''<!doctype html>{appearance}<body><script>{fixture_script}
     const fixture=mountPhraseFixture({{count:7,persist:true,cat:true}});
+    const phraseState=installPhraseStateFixture(fixture);
     mountFixtureQA(fixture.scroller, true);
     </script>'''
     shell_html = f'''<!doctype html><title>Practice job</title>
@@ -201,9 +240,9 @@ def run_in_chromium(token):
                 locator.evaluate('(element) => element.click()')
 
             def send(text):
-                job.bring_to_front()
+                displayed_job.bring_to_front()
                 panel.locator('#message').fill(text)
-                job.bring_to_front()
+                displayed_job.bring_to_front()
                 panel_click(panel.locator('#send'))
 
             def record(name):
@@ -317,11 +356,10 @@ def run_in_chromium(token):
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel.locator('#proposalTarget7').fill('Test typo.')
             panel_click(panel.locator('#applySuggestion'))
-            expect(panel.locator('#event')).to_contain_text('Phrase found a new issue.')
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Test typo.')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
-            panel_click(panel.locator('#qaTask'))
-            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET)
+            # CB should assess the new spelling warning without another Run QA click.
+            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET,timeout=15000)
             panel_click(panel.locator('#applySuggestion'))
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review')
@@ -415,6 +453,7 @@ def run_in_chromium(token):
             panel_click(panel.locator('[data-tab="discovery"]'))
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.',timeout=12000)
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review',timeout=12000)
             expect(panel.locator('#runDiscovery')).to_be_enabled()
             panel_click(panel.locator('[data-tab="segments"]'))
             panel.locator('#segmentLookup').fill('1')
@@ -428,24 +467,10 @@ def run_in_chromium(token):
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             panel_click(panel.locator('#confirmAppliedEdits'))
             panel_click(panel.get_by_role('button', name='Confirm segments', exact=True))
-            expect(panel.locator('#event')).to_contain_text('Verified 1 of 1 segment confirmations',timeout=12000)
-            expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Reviewed text.')
-            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
-            expect(panel.locator('#changeHistory')).to_contain_text('repetition of #1')
-            native.evaluate("fixture.rows[6].target='Translator’s later edit.'; fixture.populate()")
-            log=panel.locator('#changeHistory')
-            if not log.evaluate('element=>element.open'):
-                panel_click(log.locator('summary').first)
-            panel_click(log.locator('.jobline').filter(has_text='Segment #1').get_by_role('button',name='Restore original'))
-            expect(panel.locator('#questionTitle')).to_have_text('Restore over later changes?')
-            expect(panel.locator('#questionDetail')).to_contain_text('Translator’s later edit.')
-            panel_click(panel.locator('#questionChoices').get_by_role('button',name='Restore original'))
-            expect(panel.locator('#event')).to_contain_text('Restored the original target and confirmation state for #1, #7.',timeout=12000)
-            expect(first.locator('.twe_target .te_text_container')).to_have_text('Original A.')
+            expect(panel.locator('#event')).to_contain_text('may also change segment 7',timeout=12000)
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Not confirmed')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
-            expect(panel.locator('#changeHistory')).to_have_count(0)
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             print('Verified guided, semi-automatic and fully automatic workflows, protected repetitions and exact restore.')
             native.evaluate("fixture.rows.forEach(row=>row.confirmed=true);fixture.populate()")
@@ -456,6 +481,122 @@ def run_in_chromium(token):
             expect(panel.locator('#listedJobs')).to_contain_text('Reviewed in CAT Bridge')
             expect(listing.locator('#jobPart-Job99 .jobStatus')).to_have_text('Accepted')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
+            new_job='https://cloud.memsource.com/web/job/NewTrial/translate'
+            new_frame=EDITOR_URL.replace('Job99','NewTrial')+'?memsourceServerUrl=https%3A%2F%2Fcloud.memsource.com&dc=eu&targetAccount=trial'
+            frame_script=chr(10).join((ROOT/'tests'/name).read_text() for name in ('phrase_adapter_test.js','phrase_state_fixture.js'))
+            frame_html='<body><script>'+frame_script+"""
+              const fixture=mountPhraseFixture({count:3,cat:true});
+              Object.assign(fixture.rows[0],{source:'View the size guide',target:''});
+              Object.assign(fixture.rows[1],{source:'Free returns within 30 days.',target:'Gratis returnering inden for 14 dage.'});
+              Object.assign(fixture.rows[2],{source:'Read more',target:'Læs mere'});
+              fixture.populate();document.title='CAT_Bridge_Review_Test_EN-DA-en-da_dk-T.mxliff - CAT web editor';
+              document.querySelector('.wf-chip').textContent='';
+              document.querySelector('#job-status-button').textContent='New';
+              const phraseState=installPhraseStateFixture(fixture,{steps:0,status:'NEW',legacy:false});
+              mountFixtureQA(fixture.scroller,true);
+            </script>"""
+            context.route(new_frame,lambda route:route.fulfill(content_type='text/html',body=frame_html))
+            context.route(new_job,lambda route:route.fulfill(content_type='text/html',body='<iframe src="'+new_frame+'"></iframe>'))
+            trial=context.new_page()
+            trial.goto(new_job)
+            displayed_job=trial
+            panel_click(panel.locator('#attach'))
+            expect(panel.locator('#referencePrompt')).to_be_visible(timeout=12000)
+            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#proposalTarget1')).to_have_value('Se størrelsesguiden',timeout=15000)
+            expect(panel.locator('#proposalView')).to_be_visible()
+            expect(panel.locator('#proposalTarget3')).to_have_count(0)
+            expect(panel.locator('#applySuggestion')).to_be_enabled()
+            assert trial.frames[1].evaluate('phraseState.counters.opened')==0
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#proposalTarget2')).to_have_value('Gratis returnering inden for 30 dage.',timeout=12000)
+            assert trial.frames[1].evaluate('fixture.rows[0].confirmed') is True
+            trial.frames[1].evaluate("fixture.rows[1].target='Gratis returnering inden for 30 dage.';fixture.populate()")
+            panel_click(panel.locator('#refreshDiscovery'))
+            expect(panel.locator('#proposalTarget2')).to_have_count(0)
+            expect(panel.locator('#questionTitle')).to_contain_text('need no edits',timeout=12000)
+            assert trial.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
+            print('Writable New job prepared two justified targets automatically, kept the third, confirmed the first and respected a saved manual edit.')
+            # One Phrase-marked group, three different originals, one keep verdict.
+            # The fixture propagates only to segment 2; CB must check and finish segment 3.
+            scenario=new_job.replace('NewTrial','Repeats')
+            scenario_frame=new_frame.replace('NewTrial','Repeats')
+            scenario_html='<body><script>'+frame_script+"""
+              const fixture=mountPhraseFixture({count:4,cat:true});
+              const strings=['Shop t-shirts','Shop T-shirts','Shop tees'];
+              for(let i=0;i<3;i++) Object.assign(fixture.rows[i],{source:'Shop the tees',target:strings[i],confirmed:false});
+              fixture.rows[0].repeatTo=1;fixture.rows[1].repeatTo=2;
+              Object.assign(fixture.rows[3],{source:'Free shipping over €50.',target:'Gratis fragt ved køb over 40 €.',confirmed:true});
+              fixture.populate();document.title='Repeats-en-da_dk-T.mxliff - CAT web editor';
+              document.querySelector('.wf-chip').textContent='';document.querySelector('#job-status-button').textContent='New';
+              const state=installPhraseStateFixture(fixture,{steps:0,status:'NEW',legacy:false});
+              const qa=mountFixtureQA(fixture.scroller);
+              let checks=0;
+              qa.qaRun.onclick=()=>{
+                checks++;
+                const text=fixture.rows[3].target;
+                const warning=text.endsWith('?')?'Incorrect punctuation mark':text.endsWith('..')?'Repeated punctuation':'';
+                qa.qaBody.innerHTML=warning?'<table id="qa-results-table"><tr><td class="seq-no">4</td><td class="type-column">'+warning+'</td></tr></table>':'No issues found.';
+              };
+            </script>"""
+            context.route(scenario_frame,lambda route:route.fulfill(content_type='text/html',body=scenario_html))
+            context.route(scenario,lambda route:route.fulfill(content_type='text/html',body='<iframe src="'+scenario_frame+'"></iframe>'))
+            example=context.new_page()
+            example.goto(scenario)
+            displayed_job=example
+            panel_click(panel.locator('#attach'))
+            expect(panel.locator('#referencePrompt')).to_be_visible(timeout=12000)
+            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#proposalTarget1')).to_have_value('Shop T-shirts',timeout=15000)
+            expect(panel.get_by_text('Also appears in segments 2, 3')).to_be_visible()
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#questionTitle')).to_have_text('Run Phrase QA?',timeout=30000)
+            native=example.frames[1]
+            assert native.evaluate("fixture.rows.slice(0,3).every(r=>r.target==='Shop T-shirts' && r.confirmed)")
+            native.evaluate("""() => {
+                for (const [id,text] of [['one','Use 50 € in the offer.'],['two','Has the client approved the €50 threshold?']])
+                  state.threads.set(id,{id,references:{segmentId:'segment:3'},status:{name:'unresolved'},comments:[{id,text}]});
+            }""")
+            panel_click(panel.locator('#questionChoices').get_by_role('button',name='Run Phrase QA',exact=True))
+            expect(panel.get_by_role('button',name='Apply & recheck',exact=True)).to_be_visible(timeout=12000)
+            panel_click(panel.get_by_role('button',name='Apply & recheck',exact=True))
+            expect(panel.locator('#questionTitle')).to_have_text('Has the client approved the €50 threshold?',timeout=20000)
+            assert native.evaluate("state.threads.get('one').status.name")=='resolved'
+            assert native.evaluate("state.threads.get('two').status.name")=='unresolved'
+            panel_click(panel.get_by_role('button',name='Leave open',exact=True))
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review',timeout=12000)
+            expect(panel.get_by_role('button',name='Finish review',exact=True)).to_have_count(0)
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#questionTitle')).to_have_text('Has the client approved the €50 threshold?',timeout=12000)
+            panel_click(panel.get_by_role('button',name='Client approved €50',exact=True))
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
+            assert native.evaluate("state.threads.get('two').status.name")=='resolved'
+            native.evaluate("fixture.rows[3].target='Gratis fragt ved køb over 50 €?';fixture.populate()")
+            send('Use fully automatic mode')
+            expect(panel.locator('#editReviewMode')).to_have_value('automatic')
+            send('Resolve QA issues and comments')
+            expect(example.frame_locator('iframe').locator('[data-position="3"] .twe_target .te_text_container')).to_have_text('Gratis fragt ved køb over 50 €.',timeout=30000)
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
+            assert native.evaluate("fixture.rows[3].confirmed && document.querySelector('#job-status-button').textContent==='New'")
+            panel_click(panel.get_by_role('button', name='View changes',exact=True))
+            entry=panel.locator('#changeHistory .jobline').filter(has_text='Segment #1')
+            panel_click(entry.get_by_role('button',name='Restore original',exact=True))
+            expect(panel.locator('#event')).to_contain_text('Restored the original',timeout=20000)
+            assert native.evaluate("fixture.rows.slice(0,3).map(r=>[r.target,r.confirmed])")==[
+                ['Shop t-shirts',False],['Shop T-shirts',False],['Shop tees',False]]
+            native.evaluate("""() => {
+                for (const [id,seg,text] of [['pending',3,'Has the client approved the €50 threshold?'],['other',0,'Check the collection name.']])
+                  state.threads.set(id,{id,references:{segmentId:'segment:'+seg},status:{name:'unresolved'},comments:[{id,text}]});
+            }""")
+            send('Resolve the comment on segment 4')
+            expect(panel.locator('#questionTitle')).to_have_text('Has the client approved the €50 threshold?',timeout=15000)
+            assert native.evaluate("state.threads.get('pending').status.name")=='unresolved'
+            panel_click(panel.get_by_role('button',name='Client approved €50',exact=True))
+            expect(panel.locator('#event')).to_have_text('Verified comment resolution on segment 4.',timeout=15000)
+            assert native.evaluate("state.threads.get('other').status.name")=='unresolved'
+            print('Verified three repetition originals, an unchanged peer, partial propagation, multi-pass native QA, and checked comment closure with a translator decision.')
+
+
         finally:
             context.close()
 

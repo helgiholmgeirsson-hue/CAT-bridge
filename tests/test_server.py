@@ -170,6 +170,19 @@ class PairingTests(unittest.TestCase):
                     server, 'openai_json', return_value=server.EditorCall(name, args)):
                 self.assertEqual(self.post('/chat', body=json.dumps(payload))[0], 502)
 
+    def test_new_chat_actions_follow_editor_capabilities(self):
+        payload={'message':'Resolve the comment on segment 2.', 'mode':'api','authorized':True,'segments':[],
+                 'jobContext':{'editor':'Phrase','status':'New','writable':True},
+                 'editorControls':{'selected':[],'selectedCount':0,'applied':[],'appliedCount':0,
+                                   'capabilities':['resolve_phrase_comment','refresh_phrase_discovery']}}
+        with patch.object(server,'openai_json',return_value=server.EditorCall('resolve_phrase_comment',{'id':'2'})):
+            self.assertEqual(self.post('/chat',body=json.dumps(payload))[1]['editorAction'],
+                             {'name':'resolve_phrase_comment','id':'2'})
+            payload['jobContext']['writable']=False
+            self.assertEqual(self.post('/chat',body=json.dumps(payload))[0],502)
+        with patch.object(server,'openai_json',return_value=server.EditorCall('refresh_phrase_discovery',{})):
+            self.assertEqual(self.post('/chat',body=json.dumps(payload))[1]['editorAction'],{'name':'refresh_phrase_discovery'})
+
     def test_chat_discards_suggestions_that_repeat_the_current_target(self):
         row = {'id': '1', 'source': 'NIGHT SHIFT', 'target': 'NIGHT SHIFT',
                'locked': False, 'confirmed': False, 'tagged': False}
@@ -207,6 +220,25 @@ class PairingTests(unittest.TestCase):
             {'kind': 'source', 'excerpt': 'Shop the example'},
             {'kind': 'qa', 'excerpt': 'Term not used'},
         ])
+
+    def test_unknown_phrase_workflow_and_termbase_precedence(self):
+        row = dict(id='1', source='Size guide', target='Guide', confirmed=True, locked=False, tagged=False)
+        matches = [dict(type=kind, source='Size guide', target='Størrelsesguide', name=name, score=score,
+                        status=status, matchId=match_id) for kind,name,score,status,match_id in
+                   [('TM','Retail memory','100','','m'), ('TB','Danish glossary','','required','t')]]
+        payload = {'message':'Review this job.', 'mode':'api','workflow':'Unknown','authorized':True,'reviewSegments':True,
+                   'jobContext':{'editor':'Phrase','status':'New','writable':False},'segments':[row],
+                   'catEvidence':[{'id':'1','note':'','matches':matches}]}
+        result = {'answer':'','proposals':[{'id':'1','target':'Størrelsesguide','reason':'Use the required term.',
+                  'evidence':[{'kind':'cat','excerpt':'Størrelsesguide','matchId':'t'}]}]}
+        with patch.object(server,'openai_json',return_value=result) as provider:
+            status, response = self.post('/chat',body=json.dumps(payload))
+        self.assertEqual(status,200)
+        citation=response['proposals'][0]['evidence'][0]
+        self.assertEqual((citation['resource'],citation['name'],citation['status']),('TB','Danish glossary','required'))
+        brief=provider.call_args.args[0][0]['content']
+        self.assertIn('applicable mandatory term takes precedence',brief)
+        self.assertIn('Translate eligible empty targets',brief)
 
     def test_cat_evidence_is_tied_to_its_segment(self):
         rows = [dict(id=str(n), source='Example', target='Eksempel', locked=False, confirmed=False, tagged=False)
