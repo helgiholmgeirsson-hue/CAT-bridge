@@ -558,6 +558,8 @@
         return live?.rows.find(row=>row.id===String(id)) || {...entry.row,readOnly:null};
       }
       const view=currentView(doc), request={id:String(id)};
+      const oldId=view.scroll.dataset.catBridgeReview;
+      if (oldId && oldId!==request.id) clearReveal(oldId);
       revealRequest=request;
       function ensureView() {
         const now=currentView(doc);
@@ -567,7 +569,7 @@
       ensureView();
       const live=await stateView(view);
       ensureView();
-      const native=live?.rows.find(row=>row.id===request.id);
+      let native=live?.rows.find(row=>row.id===request.id);
       if (live && (!native || (position!==undefined && native.position!==position))) throw Error('The segment changed. Refresh suggestions.');
       const locate=()=>mounted(view).find(item=>item.row.id===request.id && (position===undefined || item.row.position===position));
       let entry=locate();
@@ -590,6 +592,7 @@
         if (!entry) throw Error('The segment is outside the current Phrase view. Check the editor filters.');
         entry.element.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
         await pause();
+        if (native) native=await readNativeRow(request.id,native.position);
         ensureView();
         entry=locate();
       }

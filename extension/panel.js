@@ -773,9 +773,10 @@ async function refreshSuggestions() {
   if (!snap?.nativePhrase) return;
   const attached=tab, version=revision, view=snap.viewSignature, previous=reviewRun;
   const current=()=>tab===attached && revision===version;
-  const scope=previous ? previous.instructionScope || previous.selectedScope : new Set(proposals.map(edit=>edit.id));
+  const recheck=proposals.find(edit=>edit.needsReferenceCheck)?.recheck;
+  const scope=previous ? previous.instructionScope || previous.selectedScope : recheck?.ids || new Set(proposals.map(edit=>edit.id));
   const qa=Boolean(previous?.baseline || proposals.some(edit=>edit.qaReview));
-  const instruction=previous?.instruction || (qa?'Review the current Phrase QA findings.':previewTask().instruction);
+  const instruction=previous?.instruction || recheck?.instruction || (qa?'Review the current Phrase QA findings.':previewTask().instruction);
   event('Refreshing suggestions from Phrase…');
   const live=await rpc('snapshot');
   if (!current()) return;
@@ -1661,6 +1662,7 @@ function clearSuggestionHighlight() {
     chrome.tabs.sendMessage(tab.id,{cat:true,op:'clearReveal',jobId:tab.jobId,id:last.id},tab.target).catch(()=>{});
   }
 }
+window.addEventListener('pagehide',clearSuggestionHighlight);
 
 function followSuggestion(edit) {
   if (!edit?.before || !snap?.nativePhrase || activeTool!=='chat') return;

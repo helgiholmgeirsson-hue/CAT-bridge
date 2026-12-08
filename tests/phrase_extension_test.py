@@ -243,6 +243,7 @@ def run_in_chromium(token):
                 # The Side Panel's document runs beside the foreground job in Chrome.
                 # Invoke the same handler from a background extension page in the test.
                 displayed_job.bring_to_front()
+                expect(locator).to_be_enabled(timeout=12000)
                 locator.evaluate('(element) => element.click()')
 
             def send(text):
