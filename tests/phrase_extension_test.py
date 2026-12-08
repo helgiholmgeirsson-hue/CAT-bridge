@@ -33,6 +33,29 @@ def fixture_model(messages, tools):
     request = json.loads(messages[1]['content'])
     context = request['data']
     assert 'CAT Bridge startup brief' in system
+    if 'commentThread' in context:
+        request_text=context['commentThread'][-1]
+        row,=context['segments']
+        corrected='Gratis fragt ved køb over 50 €.'
+        if 'approved' in request_text and 'Client approved €50' not in request['instruction']:
+            return {'action':'ask','reason':'Only the translator can supply the client decision.',
+                    'question':{'prompt':'Has the client approved the €50 threshold?',
+                                'choices':['Client approved €50','Approval is pending']}}
+        proof={'reason':'The requested amount is in the saved target.','commentQuote':request_text,'targetQuote':'50 €'}
+        return dict(proof,action='resolve') if row['target']==corrected else dict(proof,action='edit',target=corrected)
+    if context['workflow']=='Translation' and context['jobContext']['rowsInView']==4:
+        changes=[]
+        for row in context['segments']:
+            if row['source']=='Shop the tees':
+                group=next(g for g in context['jobContext']['repetitions'] if g['id']==row['id'])
+                assert group['count']==2
+                target='Shop T-shirts'
+            else:
+                target='Gratis fragt ved køb over 50 €..' if row['target'].endswith('?') else 'Gratis fragt ved køb over 50 €.'
+            if row['target']!=target:
+                changes.append({'id':row['id'],'target':target,'automatic':True,'reason':'Verified source and wording.',
+                                'evidence':[{'kind':'source','excerpt':row['source']}]})
+        return {'answer':'','proposals':changes}
     if context['workflow']=='Translation':
         assert context['jobContext']['status']=='New'
         assert context['jobContext']['discovery']['editorScan']=={'read':3,'checked':3,'complete':True}
@@ -333,11 +356,10 @@ def run_in_chromium(token):
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel.locator('#proposalTarget7').fill('Test typo.')
             panel_click(panel.locator('#applySuggestion'))
-            expect(panel.locator('#event')).to_contain_text('Phrase found a new issue.')
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Test typo.')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
-            panel_click(panel.locator('#qaTask'))
-            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET)
+            # CB should assess the new spelling warning without another Run QA click.
+            expect(panel.locator('#proposalTarget7')).to_have_value(QA_TARGET,timeout=15000)
             panel_click(panel.locator('#applySuggestion'))
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review')
@@ -495,6 +517,68 @@ def run_in_chromium(token):
             expect(panel.locator('#questionTitle')).to_contain_text('need no edits',timeout=12000)
             assert trial.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
             print('Writable New job prepared two justified targets automatically, kept the third, confirmed the first and respected a saved manual edit.')
+            # One Phrase-marked group, three different originals, one keep verdict.
+            # The fixture propagates only to segment 2; CB must check and finish segment 3.
+            scenario=new_job.replace('NewTrial','Repeats')
+            scenario_frame=new_frame.replace('NewTrial','Repeats')
+            scenario_html='<body><script>'+frame_script+"""
+              const fixture=mountPhraseFixture({count:4,cat:true});
+              const strings=['Shop t-shirts','Shop T-shirts','Shop tees'];
+              for(let i=0;i<3;i++) Object.assign(fixture.rows[i],{source:'Shop the tees',target:strings[i],confirmed:false});
+              fixture.rows[0].repeatTo=1;fixture.rows[1].repeatTo=2;
+              Object.assign(fixture.rows[3],{source:'Free shipping over €50.',target:'Gratis fragt ved køb over 40 €.',confirmed:true});
+              fixture.populate();document.title='Repeats-en-da_dk-T.mxliff - CAT web editor';
+              document.querySelector('.wf-chip').textContent='';document.querySelector('#job-status-button').textContent='New';
+              const state=installPhraseStateFixture(fixture,{steps:0,status:'NEW',legacy:false});
+              const qa=mountFixtureQA(fixture.scroller);
+              let checks=0;
+              qa.qaRun.onclick=()=>{
+                checks++;
+                const text=fixture.rows[3].target;
+                const warning=text.endsWith('?')?'Incorrect punctuation mark':text.endsWith('..')?'Repeated punctuation':'';
+                qa.qaBody.innerHTML=warning?'<table id="qa-results-table"><tr><td class="seq-no">4</td><td class="type-column">'+warning+'</td></tr></table>':'No issues found.';
+              };
+            </script>"""
+            context.route(scenario_frame,lambda route:route.fulfill(content_type='text/html',body=scenario_html))
+            context.route(scenario,lambda route:route.fulfill(content_type='text/html',body='<iframe src="'+scenario_frame+'"></iframe>'))
+            example=context.new_page()
+            example.goto(scenario)
+            displayed_job=example
+            panel_click(panel.locator('#attach'))
+            expect(panel.locator('#referencePrompt')).to_be_visible(timeout=12000)
+            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#proposalTarget1')).to_have_value('Shop T-shirts',timeout=15000)
+            expect(panel.get_by_text('Also appears in segments 2, 3')).to_be_visible()
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#questionTitle')).to_have_text('Run Phrase QA?',timeout=30000)
+            native=example.frames[1]
+            assert native.evaluate("fixture.rows.slice(0,3).every(r=>r.target==='Shop T-shirts' && r.confirmed)")
+            native.evaluate("""() => {
+                for (const [id,text] of [['one','Use 50 € in the offer.'],['two','Has the client approved the €50 threshold?']])
+                  state.threads.set(id,{id,references:{segmentId:'segment:3'},status:{name:'unresolved'},comments:[{id,text}]});
+            }""")
+            panel_click(panel.locator('#questionChoices').get_by_role('button',name='Run Phrase QA',exact=True))
+            expect(panel.get_by_role('button',name='Apply & recheck',exact=True)).to_be_visible(timeout=12000)
+            panel_click(panel.get_by_role('button',name='Apply & recheck',exact=True))
+            expect(panel.locator('#questionTitle')).to_have_text('Has the client approved the €50 threshold?',timeout=20000)
+            assert native.evaluate("state.threads.get('one').status.name")=='resolved'
+            assert native.evaluate("state.threads.get('two').status.name")=='unresolved'
+            panel_click(panel.get_by_role('button',name='Leave open',exact=True))
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review',timeout=12000)
+            expect(panel.get_by_role('button',name='Finish review',exact=True)).to_have_count(0)
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#questionTitle')).to_have_text('Has the client approved the €50 threshold?',timeout=12000)
+            panel_click(panel.get_by_role('button',name='Client approved €50',exact=True))
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
+            assert native.evaluate("state.threads.get('two').status.name")=='resolved'
+            native.evaluate("fixture.rows[3].target='Gratis fragt ved køb over 50 €?';fixture.populate()")
+            panel.locator('#editReviewMode').select_option('automatic')
+            panel_click(panel.locator('#qaTask'))
+            expect(example.frame_locator('iframe').locator('[data-position="3"] .twe_target .te_text_container')).to_have_text('Gratis fragt ved køb over 50 €.',timeout=30000)
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
+            assert native.evaluate("fixture.rows[3].confirmed && document.querySelector('#job-status-button').textContent==='New'")
+            print('Verified three repetition originals, an unchanged peer, partial propagation, multi-pass native QA, and checked comment closure with a translator decision.')
+
 
         finally:
             context.close()

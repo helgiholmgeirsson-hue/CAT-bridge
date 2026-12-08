@@ -83,7 +83,11 @@ async function run() {
 
   api.threads.set('thread1',{id:'thread1',references:{segmentId:'segment:2'},status:{name:'unresolved'},comments:[{text:'Check wording'}]});
   assert.equal((await act('comments',{id:'3'}))[0].threadId,'thread1');
-  assert.equal((await act('resolveComment',{before:await read(3),threadId:'thread1'})).state,'resolved');
+  const [thread]=await act('openComments',{});
+  api.threads.get('thread1').comments.push({text:'Please wait for client approval.'});
+  assert.match((await act('resolveComment',{before:await read(3),threadId:'thread1',expectedThread:thread})).adapterError,/changed/);
+  const [fresh]=await act('openComments',{});
+  assert.equal((await act('resolveComment',{before:await read(3),threadId:'thread1',expectedThread:fresh})).state,'resolved');
   assert.equal((await act('comments',{id:'3'})).length,0);
   assert.equal(rows[2].target,'Læs mere');
   assert.equal(api.state.jobStatus.jobStatusState,'NEW');

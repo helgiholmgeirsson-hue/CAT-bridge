@@ -67,7 +67,7 @@
     return Boolean(row && row.locked === false && (row.confirmed === false || row.confirmed === true && row.readOnly === true) && row.source.trim());
   }
   function repetitionPeers(row, rows) {
-    if (!row.nativeId || (!row.repetition && !row.firstRepetition && !row.repetitionGroup) || row.repException) return [];
+    if (!row.nativeId || (!row.repetition && !row.firstRepetition && row.repetitionGroup==null) || row.repException) return [];
     return rows.filter(other => other.id !== row.id && other.nativeId && !other.repException &&
       (row.repetitionGroup != null && other.repetitionGroup != null
         ? row.repetitionGroup === other.repetitionGroup

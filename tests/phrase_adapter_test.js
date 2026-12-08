@@ -321,8 +321,8 @@ function mountFixtureQA(scroller, editableWarning = false) {
       qaBody.innerHTML = `
         <table id="qa-results-table">
           <tr><td class="seq-no-col">#</td><td>Type</td></tr>
-          <tr><td class="seq-no">3</td><td class="type-column">Tags</td><td class="info-column">Formatting</td><td aria-label="Ignore"></td></tr>
-          <tr><td class="seq-no"></td><td class="type-column qa-ignored">Spelling</td><td class="info-column">example</td></tr>
+          <tr><td class="seq-no">3</td><td class="type-column">Tags</td><td class="info-column">Formatting</td><td><svg data-qa-ignore-state="is-not-ignored" width="12" height="12"></svg></td></tr>
+          <tr><td class="seq-no"></td><td class="type-column">Spelling<svg data-qa-ignore-state="is-ignored"></svg></td><td class="info-column">example</td></tr>
           ${warning ? `<tr><td class="seq-no">7</td><td class="type-column">${warning}</td></tr>` : ''}
         </table><button>Show more</button>`;
       qaBody.querySelector('.type-column').onclick = () => {
@@ -486,8 +486,8 @@ async function testPhraseAdapter() {
   check(scroller.querySelector('.twe_active .twe_position')?.textContent === '3', 'Open the warning’s segment');
   const allQA = await adapter.loadMoreQA();
   check(allQA.issues.length === 3 && !allQA.more, 'Load additional warnings via Phrase');
-  const ignore=qaFixture.qaBody.querySelector('[aria-label="Ignore"]');
-  ignore.onclick=()=>ignore.closest('tr').querySelector('.type-column').classList.add('qa-ignored');
+  const ignore=qaFixture.qaBody.querySelector('[data-qa-ignore-state="is-not-ignored"]');
+  ignore.addEventListener('click',()=>ignore.setAttribute('data-qa-ignore-state','is-ignored'));
   await reject(()=>adapter.ignoreVerifiedIssue({...qa.issues[0],message:'Changed'}),'Reject an altered exception');
   check((await adapter.ignoreVerifiedIssue(qa.issues[0])).issues[0].ignored,'Verify the exact native ignore action');
   qaFixture.qaBody.innerHTML='<p role="status">No QA warnings found.</p>';

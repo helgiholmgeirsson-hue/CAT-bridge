@@ -4,7 +4,7 @@ importScripts('core.js', 'phrase-state.js');
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.op !== 'phraseStateCommand' || sender.id !== chrome.runtime.id || !sender.tab) return;
   const identity = CATCore.editorIdentity(sender.url);
-  const allowed = ['snapshot','lookups','update','confirm','comments','resolveComment'];
+  const allowed = ['snapshot','lookups','update','confirm','comments','openComments','resolveComment'];
   if (!identity || identity.jobId !== message.jobId || !allowed.includes(message.method)) return;
   if (['update','confirm','resolveComment'].includes(message.method) && !sender.tab.active) {
     reply({ok:false,error:'Switch to the attached Phrase tab.'}); return;

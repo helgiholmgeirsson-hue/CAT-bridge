@@ -337,7 +337,7 @@
         source:raw.source, target:raw.target, locked:raw.locked, confirmed:raw.confirmed, readOnly:raw.rowReadOnly ? true : job.readOnly,
         tagged:raw.hasTags || Core.hasTags(raw.source) || Core.hasTags(raw.target),
         sourceTags:[],targetTags:[],repetition:raw.repetition,firstRepetition:raw.firstRepetition,
-        repetitionGroup:raw.group,repException:raw.exception,context:raw.context,notes:raw.notes || []};
+        repetitionGroup:raw.group,repException:raw.exception,context:raw.context,notes:raw.notes || [],unresolvedComments:raw.unresolvedComments};
     }
     function safeDom(rows) {
       return nativeCommand ? rows.map(row => ({...row,readOnly:row.readOnly === true ? true : null})) : rows;
@@ -866,12 +866,12 @@
       const rows = Array.from(panel.querySelectorAll('#qa-results-table tr')).filter(row => row.querySelector('.type-column'));
       let lastId = '';
       return rows.map((row, index) => {
-        const id = row.querySelector('.seq-no')?.textContent.trim();
+        const id = row.querySelector('.seq-no')?.textContent.trim() || row.getAttribute('seq-no');
         if (/^\d+$/.test(id ?? '')) lastId = id;
         const type = row.querySelector('.type-column')?.textContent.trim() ?? '';
         const info = row.querySelector('.info-column')?.textContent.trim() ?? '';
         const message = info && info !== type ? type + ' · ' + info : type;
-        const ignored = Boolean(row.querySelector('.qa-ignored, [aria-label="Remove ignore"]'));
+        const ignored = Boolean(row.querySelector('.qa-ignored, [aria-label="Remove ignore"], [data-qa-ignore-state="is-ignored"]'));
         return {row, issue: {index, id: lastId, type, message: message.slice(0, 600), ignored}};
       });
     }
@@ -975,10 +975,12 @@
         const entries=matching();
         const entry=entries[0];
         if (entries.length!==1 || entry.issue.index!==expected.index || entry.issue.ignored) throw Error('The Phrase warning changed. Run QA again.');
-        const controls=[...entry.row.querySelectorAll('[aria-label="Ignore" i], [title="Ignore" i]')].filter(enabled);
+        const controls=[...entry.row.querySelectorAll('[aria-label="Ignore" i], [title="Ignore" i], [data-qa-ignore-state="is-not-ignored"]')].filter(enabled);
         const buttons=controls.filter(element=>!controls.some(other=>other!==element && element.contains(other)));
         if (buttons.length!==1) throw Error('Phrase did not expose a unique Ignore control for this warning.');
-        buttons[0].click();
+        const control=buttons[0];
+        if (typeof control.click==='function') control.click();
+        else control.dispatchEvent(new doc.defaultView.MouseEvent('click',{bubbles:true,cancelable:true}));
         const observed=await waitFor(()=>{
           requireQAPanel(panel);
           const rows=matching();

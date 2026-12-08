@@ -76,8 +76,9 @@ async function dispatch(message) {
   if (builtin) {
     switch (message.op) {
       case 'row': return phrase.row(message.id, message.position);
+      case 'openComments': return stateCommand('openComments');
       case 'comments': return stateCommand('comments',{id:message.id});
-      case 'resolveComment': return stateCommand('resolveComment',{before:message.before,threadId:message.threadId});
+      case 'resolveComment': return stateCommand('resolveComment',{before:message.before,threadId:message.threadId,expectedThread:message.expectedThread});
       case 'scan': return phrase.scan();
       case 'discover': return phrase.discover(message.visitSegments !== false);
       case 'discoveryProgress': return phrase.discoveryProgress();

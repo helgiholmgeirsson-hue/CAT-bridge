@@ -4,7 +4,7 @@
 async function phraseStateCommand(method, args, expectedJob) {
   'use strict';
   try {
-  const VERSION = '0.9.4';
+  const VERSION = '0.9.5';
   class PhraseAdapterError extends Error {
     constructor(code, message, details) {
       super(message); this.name = 'PhraseAdapterError'; this.code = code;
@@ -257,15 +257,18 @@ async function phraseStateCommand(method, args, expectedJob) {
     return {
       threadId: c.id, type: c.type,
       display: byId ? byId.get(get(c, 'references.segmentId')) || null : null,
-      state: get(c, 'status.name') || get(c, 'status.state') || null,
+      state: String(get(c, 'status.name') || get(c, 'status.state') || '').toLowerCase(),
       deleted: !!c.deleted,
-      comments: (c.comments || []).map((x) => ({ id: x.id, text: x.text, created: x.dateCreated })),
+      comments: (c.comments || []).filter(x=>!x.deleted).map(x=>({id:x.id??null,text:String(x.text??''),created:x.dateCreated??null})),
     };
   }
   async function fetchComments() {
     const byId = new Map(segs().map((s) => [s.model.id, s.model.displayPosition]));
-    const list = await twe().webApi.getConversationsForJobParts([ids().jobUid]);
-    return (list || []).map((c) => conversationOut(c, byId)).filter((c) => c && !c.deleted);
+    const action = await twe().webApi.getConversationsForJobParts([ids().jobUid]);
+    const response = action?.lastCallPromise ? await action.lastCallPromise : action;
+    const list = Array.isArray(response) ? response : response?.conversations;
+    if (!Array.isArray(list)) throw Error('Phrase did not return a verifiable discussion list.');
+    return list.map((c) => conversationOut(c, byId)).filter((c) => c && !c.deleted);
   }
 
   async function setCommentResolved(threadId, resolved) {
@@ -454,6 +457,7 @@ async function lookups(args) {
   if (identity.jobUid !== expectedJob) throw Error('The active Phrase job changed. Reattach the intended job.');
   if (method === 'lookups') return lookups(args);
   if (method === 'snapshot') return {job: getJob(), rows: getSegments()};
+  if (method === 'openComments') return (await fetchComments()).filter(t=>t.state!=='resolved');
   const job = getJob();
   const display = Number(args?.before?.id || args?.id);
   if (!Number.isSafeInteger(display) || display < 1) throw Error('Choose a specific segment.');
@@ -471,7 +475,7 @@ async function lookups(args) {
   };
   function verifyRepetitions() {
     const row=checked();
-    if (getJob().settings.autoPropagateRepetitions===false || row.exception ||
+    if (args.confirmed!==true || getJob().settings.autoPropagateRepetitions===false || row.exception ||
         !(row.repetition || row.firstRepetition || row.group!=null)) return;
     if (getJob().totalSegments!==getSegments().length) throw Error('Load all repetitions before confirming.');
     for (const other of getSegments()) {
@@ -481,7 +485,7 @@ async function lookups(args) {
       if (!peer) continue;
       const approved=(args.peers || []).find(p=>p.nativeId===String(other.id));
       if (!approved || other.target!==approved.target || other.source!==approved.source ||
-          other.confirmed!==approved.confirmed || other.locked!==false || row.context!==other.context ||
+          other.confirmed!==approved.confirmed || other.locked!==false || other.rowReadOnly || other.source!==row.source || row.context!==other.context ||
           JSON.stringify(row.notes)!==JSON.stringify(other.notes) || other.confirmed && other.target!==row.target)
         throw Error('A repetition is outside the chosen scope or changed in Phrase. Refresh Discovery.');
     }
@@ -489,9 +493,16 @@ async function lookups(args) {
   if (method === 'resolveComment') {
     checked();
     const thread = (await fetchComments()).find(t => t.display === display && t.threadId === args.threadId && t.state !== 'resolved');
-    if (!thread) throw Error('The selected comment changed. Open the thread again.');
+    const expected=args.expectedThread;
+    if (!thread || !expected || thread.state!==expected.state ||
+        !['unresolved','open'].includes(thread.state) || expected.threadId!==thread.threadId ||
+        JSON.stringify(thread.comments)!==JSON.stringify(expected.comments))
+      throw Error('The Phrase discussion changed. Review the latest comment before resolving it.');
     checked();
-    return setCommentResolved(thread.threadId, true);
+    const resolved=await setCommentResolved(thread.threadId, true);
+    if (JSON.stringify(resolved.comments)!==JSON.stringify(thread.comments) || resolved.display!==display)
+      throw Error('The discussion changed while Phrase was resolving it. Check the thread in Phrase.');
+    return resolved;
   }
   if (method !== 'update' && method !== 'confirm') throw Error('Unsupported Phrase action.');
   checked();

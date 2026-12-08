@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from discovery import discover_links, read_assignment_email, read_pdf_request, safe_url
-from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
+from editor_brief import AUTOMATIC, COMMENT_REVIEW, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
 ROOT=Path(__file__).parent
 TOKEN=secrets.token_urlsafe(32)
 OPENAI_MODEL=os.getenv('CATBRIDGE_MODEL','gpt-6.2-astra')
@@ -614,6 +614,31 @@ def review_decisions(result, segments, edits, missed):
     return records
 
 
+def comment_decision(result, segment, messages, research_unresolved):
+    if not isinstance(result, dict):
+        raise ProviderError('api_response_invalid', 'The AI returned an incomplete comment assessment.')
+    action = result.get('action')
+    reason = result.get('reason')
+    reason = reason.strip()[:1200] if isinstance(reason, str) else ''
+    pending = {'action': 'ask', 'reason': reason or 'The discussion needs a translator decision.'}
+    question = follow_up(result.get('question'))
+    if question:
+        pending['question'] = question
+    if research_unresolved or action not in ('edit', 'resolve') or not reason:
+        return pending
+    target = segment['target'] if action == 'resolve' else result.get('target')
+    quote, proof = result.get('commentQuote'), result.get('targetQuote')
+    if (not isinstance(target, str) or not target.strip() or len(target) > 20000 or
+            not all(isinstance(s, str) and 1 <= len(s.strip()) <= 500 for s in (quote, proof)) or
+            not any(quote in message for message in messages) or proof not in target or
+            (action == 'edit' and (target == segment['target'] or segment['locked'] is not False))):
+        return pending
+    decision = {'action': action, 'reason': reason, 'commentQuote': quote, 'targetQuote': proof}
+    if action == 'edit':
+        decision['target'] = target
+    return decision
+
+
 def ai(d):
     if d.get('authorized') is not True: raise ValueError('Explicit authorization required for external AI.')
     context={k:d.get(k) for k in (
@@ -627,7 +652,13 @@ def ai(d):
     guidance = WORKFLOW_GUIDANCE.get(workflow) if isinstance(workflow, str) else None
     if workflow == 'Unknown' and (not isinstance(context['jobContext'], dict) or context['jobContext'].get('editor') != 'Phrase'):
         guidance = None
-    tools = editor_action_scope(d, context)
+    comments = d.get('commentThread')
+    if comments is not None:
+        if (len(d['segments']) != 1 or not isinstance(comments, list) or not 1 <= len(comments) <= 50 or
+                not all(isinstance(text, str) for text in comments) or sum(map(len, comments)) > 12000):
+            raise ValueError('Choose one complete Phrase discussion.')
+        context['commentThread'] = comments
+    tools = {} if comments is not None else editor_action_scope(d, context)
     system = SYSTEM + '\n\n' + (guidance or 'The assigned linguistic workflow is unknown. Limit linguistic work to questions.')
     if d.get('interactive') is True:
         system += '\n\n' + FOLLOW_UP
@@ -642,6 +673,8 @@ def ai(d):
     full = isinstance(job, dict) and isinstance(job.get('discovery'), dict) and job['discovery'].get('mode') == 'full'
     if full:
         system += '\n\n' + RESEARCH
+    if comments is not None:
+        system += '\n\n' + COMMENT_REVIEW
     def evaluate():
         return model_json([
             {'role': 'system', 'content': system},
@@ -656,6 +689,9 @@ def ai(d):
         context['researchUnresolved'] = sorted(missed)
         system += '\nThe public lookup is complete. Return the final review using the available sources.'
         result = evaluate()
+    if comments is not None:
+        decision = comment_decision(result, d['segments'][0], comments, bool(missed))
+        return {'answer': '', 'proposals': [], 'mode': 'api', 'commentDecision': decision}
     if isinstance(result, EditorCall):
         return editor_call_result(result, tools, context)
     if not isinstance(result,dict) or not isinstance(result.get('answer'),str) or not isinstance(result.get('proposals'),list): raise ValueError('Invalid AI response shape')

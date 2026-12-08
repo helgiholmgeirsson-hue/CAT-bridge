@@ -1,4 +1,4 @@
-# CAT Bridge 0.9.4
+# CAT Bridge 0.9.5
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -40,7 +40,11 @@ The [startup brief](backend/editor_brief.py) accompanies each AI request. It exp
 
 | Working mode | What happens in Phrase |
 | --- | --- |
-| **One at a time** | Examine one editable target and expand **Why** to see its reasoning. Use **Apply & confirm**, **Keep & confirm** or **Leave open**. **View all** is available for comparing suggestions. When the review is complete, choose whether to start native QA. |
+| **One at a time** | Examine one editable target and expand **Why** to see its reasoning. Use Phrase discussions are checked before an editable review and again at handoff. CB checks the exact thread against the saved target, applies supported corrections in the chosen working mode and verifies the resolution in Phrase. A pending approval or ambiguous instruction appears as one question. **Leave open** keeps it visible in the handoff. Manual replies to a client remain with the translator.
+
+Equivalent Phrase repetitions can start with different target text. CB groups reviewed occurrences that need the same final wording and verifies each resulting target and confirmation. A conflicting decision is shown with the affected segment numbers. During QA, CB follows up on new or remaining findings and asks when another edit would repeat an unsuccessful attempt.
+
+**Apply & confirm**, **Keep & confirm** or **Leave open**. **View all** is available for comparing suggestions. When the review is complete, choose whether to start native QA. |
 | **Semi-automatic** | CAT Bridge writes supported changes as drafts and checks for warnings. One approval confirms the reviewed, eligible targets, including correct existing translations. It then runs Phrase QA and presents fixes for approval. |
 | **Fully automatic** | CAT Bridge applies supported corrections, confirms reviewed targets and checks native QA. Uncertain decisions and editor conflicts go to **Needs review**. |
 
