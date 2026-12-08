@@ -52,6 +52,8 @@
       return locateFrame(tab.id, wrapped);
     }
     await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: [0]}, files: scripts});
+    // The state bridge runs in the page's own world so it can read Phrase's editor state.
+    await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: [0]}, files: ['phrase-state.js'], world: 'MAIN'}).catch(() => {});
     return {jobId: direct?.jobId, target: {frameId: 0}};
   }
 

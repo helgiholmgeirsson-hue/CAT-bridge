@@ -4,8 +4,8 @@ const backend='http://127.0.0.1:8765';
 const account=globalThis.CATAccount;
 const managed=Boolean(account.config);
 const aiTermsKey='catbridge.openaiTermsVersion';
-const aiTermsVersion='3';
-const aiTermsText='CAT Bridge sends relevant job text, references, QA findings and chat to OpenAI. You must have permission to use AI with the job materials you include. Full Discovery can look up public names and terms on the web. You can revoke this acceptance in Settings.';
+const aiTermsVersion='4';
+const aiTermsText='CAT Bridge sends relevant job text, references, QA findings and chat to the AI provider configured for it (OpenAI or Anthropic). You must have permission to use AI with the job materials you include. Full Discovery can look up public names and terms on the web. You can revoke this acceptance in Settings.';
 const workingModes={each:'One at a time',batch:'Semi-automatic',automatic:'Fully automatic'};
 const defaultWorkKey='catbridge.defaultWorkingMode';
 let workChosen=false, reviewRun=null;
@@ -23,6 +23,8 @@ const appliedTargets=new Map();
 let proposalIndex=0, viewAllProposals=false;
 let lastRevealedSuggestion=null, suggestionNavigation=null;
 let applying=false, historyExpanded=false;
+let autoReviewPending=false, autoReviewTicket=-1, freshnessCheck=false;
+const repetitionModeKey='catbridge.repetitions';
 const pageSize=50;
 const previewTasks=new Map([
   ['Translation',{
@@ -37,9 +39,14 @@ const previewTasks=new Map([
     label: 'Preview revision edits',
     instruction: 'Review the provided translations for errors in meaning, terminology, style and consistency. Propose justified corrections and flag uncertainty.',
   }],
+  ['Unknown',{
+    label: 'Preview suggestions',
+    instruction: 'The workflow step is not stated. Translate empty targets and review filled targets within the assignment instructions. Propose justified changes only and flag uncertainty.',
+  }],
 ]);
+const workflowNames={Translation:'Translation',MTPE:'MT post-editing',Revision:'Revision',Unknown:'Workflow not stated'};
 const demoPreview={label: 'Preview demo edits', instruction: 'Process remaining demo segments.'};
-const liveDemoPreview={label: 'Preview demo with OpenAI', instruction: 'Post-edit the provided synthetic practice segments and propose justified corrections.'};
+const liveDemoPreview={label: 'Preview demo with AI', instruction: 'Post-edit the provided synthetic practice segments and propose justified corrections.'};
 const defaultMap=Object.fromEntries(C.fields.map(k=>[k,'']));$('mapping').value=JSON.stringify(defaultMap,null,2);
 const text=(el,v)=>el.textContent=String(v??'');
 function node(tag,v,cls){const e=document.createElement(tag);if(v!==undefined)text(e,v);if(cls)e.className=cls;return e;}
@@ -118,6 +125,29 @@ function continueToReview() {
   showReferenceGreeting();
   if (proposals.length) $('proposals').scrollIntoView({block:'start'});
   else if (!$('previewTask').hidden) $('previewTask').focus();
+  queueReview();
+}
+// Review starts on its own once Discovery and the reference step are done. It starts once per
+// Discovery, and never over a review, a question or the working-mode choice.
+const canEditPhrase=()=>Boolean(snap?.nativePhrase && snap.editor?.writable===true);
+// Automatic review needs a working AI connection; setup questions are left to the Preview button.
+function aiReady() {
+  return managed ? Boolean(backendConnection && !basicOnly && acceptedAiTerms())
+    : Boolean(backendConnection?.apiConfigured && acceptedAiTerms());
+}
+function reviewConditions() {
+  return Boolean(workspaceOpen && snap?.nativePhrase && currentDiscovery() && previewTask() && !reviewRun && !proposals.length
+    && !question && !referencePrompt && !discoveryRunning && activeTool==='chat' && aiReady()
+    && !(managed && (basicOnly || !workChosen)));
+}
+const reviewCanStart=()=>reviewConditions() && autoReviewTicket!==discoveryTicket;
+function queueReview() {
+  // While another action runs, decide when it finishes; otherwise decide now, without holding the panel.
+  if (busy) { autoReviewPending=true; return; }
+  autoReviewPending=false;
+  if (!reviewCanStart()) return;
+  autoReviewTicket=discoveryTicket;
+  void guard(async()=>{ if (reviewConditions()) return startPreview(); });
 }
 function openReferences() {
   toggle('jobSources');
@@ -154,6 +184,7 @@ function clearProposals(){
 function invalidate() {
   revision++;
   discoveryTicket++;
+  autoReviewPending=false;
   referencePrompt=false;
   savedProposalDrafts.clear();
   abort?.abort();
@@ -212,6 +243,7 @@ async function guard(fn) {
     renderEntry();
     renderTasks();
     if (autoAttachPending) queueAutoAttach();
+    else if (autoReviewPending) queueReview();
     else revealCurrentSuggestion();
   }
 }
@@ -223,7 +255,7 @@ async function current() {
   if (tab!==attached || !phraseConnection.matchesTab(attached,live)) throw Error('Tab changed. Reattach.');
   return live;
 }
-const editorOps = new Set(['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick','qaIgnoreVerified']);
+const editorOps = new Set(['scan','discover','reveal','update','restoreTarget','confirm','runQA','qaMore','qaClick','qaIgnoreVerified','resolveComment']);
 let editorActions = 0;
 function foregroundHint(active = true) {
   const hint = $('editorForegroundHint');
@@ -265,21 +297,22 @@ async function showJobList(candidate) {
   jobList=candidate;
   listVisible=true;
   $('listedJobs').replaceChildren();
-  text($('jobListStatus'),'Reading accepted jobs on this page…');
+  text($('jobListStatus'),'Reading the jobs on this page…');
   toggle('chat');
   render();
   try {
     const jobs=await CATJobList.load(candidate);
     if (!listVisible || generation!==listGeneration) return;
-    text($('jobListStatus'),jobs.length?'Select an accepted job to open its editor.'
-      :'No accepted jobs on this page. Change the page or filter in Phrase, then refresh the list.');
+    text($('jobListStatus'),jobs.length?'Select a job to open its editor.'
+      :'No open jobs on this page. Change the page or filter in Phrase, then refresh the list.');
     for (const job of jobs) {
       const row=button(job.name,async()=>{
         event('Opening '+job.name+'…');
         await CATJobList.open(candidate,job.id);
         queueAutoAttach();
       },'job-choice');
-      if(job.project) row.append(node('span',job.project,'sub'));
+      const about=[job.project,job.status].filter(Boolean).join(' · ');
+      if(about) row.append(node('span',about,'sub'));
       if(reviewedJobs.has(job.id)) row.append(node('small','✓ Reviewed in CAT Bridge'));
       $('listedJobs').append(row);
     }
@@ -405,7 +438,7 @@ function formattedText(value, tags, className) {
 
 function previewTask() {
   if (snap?.demo) return $('mode').value==='api'?liveDemoPreview:demoPreview;
-  if (snap?.nativePhrase && snap.jobStatus==='Accepted') return previewTasks.get(snap.workflow);
+  if (snap?.nativePhrase && snap.editor?.readable) return previewTasks.get(snap.workflow)||previewTasks.get('Unknown');
 }
 
 function renderEntry() {
@@ -446,6 +479,11 @@ function renderTasks() {
   $('previewTask').setAttribute('aria-busy',String(previewPending));
   text($('previewTask'),previewPending?'Reviewing…':automatic?'Start automatic editing':hasReview&&$('editReviewMode').value==='batch'?'Review and write drafts':task?.label);
   text($('qaTask'),snap?.demo?'Run demo QA':'Run Phrase QA');
+  const hint=snap?.nativePhrase && task && !reviewRun && !proposals.length && !choosing && !aiReady()
+    ? (managed ? 'Sign in and accept the AI terms to get suggestions.' : 'Connect the local AI service to get suggestions. '+task.label+' walks you through it.')
+    : snap?.nativePhrase && task && !canEditPhrase() ? (snap.editor?.reason||'Phrase does not allow edits in this job.')+' Suggestions are shown as a read-only preview.' : '';
+  text($('reviewHint'),hint);
+  $('reviewHint').hidden=!hint;
   renderRunSummary();
 }
 
@@ -479,8 +517,10 @@ function render() {
   $('job').title=snap?.job||'';
   $('attach').hidden=listVisible || (managed && Boolean(snap));
   document.querySelector('.job').hidden=listVisible;
-  text($('workflow'),snap?`${snap.workflowLabel||snap.workflow} · ${snap.sourceLang||'?'} → ${snap.targetLang||'?'}${snap.jobStatus?' · '+snap.jobStatus:''}`
+  const readOnly=snap?.nativePhrase && snap.editor && !snap.editor.writable;
+  text($('workflow'),snap?`${snap.workflowLabel||workflowNames[snap.workflow]||snap.workflow} · ${snap.sourceLang||'?'} → ${snap.targetLang||'?'}${snap.jobStatus?' · '+snap.jobStatus:''}${readOnly?' · Read-only preview':''}`
     :managed?'Discovery starts when the editor opens.':'Open Phrase or the practice editor.');
+  $('workflow').title=readOnly?snap.editor.reason:'';
   text($('count'),snap?.segments.length??'—');
   text($('confirmed'),snap?.segments.filter(s=>s.confirmed===true).length??'—');
   text($('eligible'),snap?.segments.filter(s=>snap.nativePhrase?draftable(s):eligible(s)).length??'—');
@@ -502,7 +542,7 @@ function render() {
 function renderConfirmSelection() {
   const control=$('confirmSelection');
   control.hidden=!snap?.demo && (!snap?.nativePhrase || !canWritePhrase());
-  control.disabled=!snap?.demo && (snap?.jobStatus!=='Accepted' || !selected.size);
+  control.disabled=!snap?.demo && (!canEditPhrase() || !selected.size);
   text(control,snap?.demo?'Confirm selected / mounted':'Confirm selected ('+selected.size+')');
 }
 
@@ -553,7 +593,8 @@ function renderSegments() {
   }
 }
 
-const draftable=s=>Boolean(snap?.nativePhrase&&C.phraseDraftable(s,snap.jobStatus));
+const draftable=s=>Boolean(snap?.nativePhrase&&C.phraseDraftable(s,snap.editor));
+const reviewable=s=>Boolean(snap?.nativePhrase&&C.phraseReviewable(s));
 
 function closeDraft() {
   draft=null;
@@ -611,6 +652,8 @@ function currentDiscovery() {
 
 function renderDiscovery() {
   $('runDiscovery').disabled = discoveryRunning || !snap?.nativePhrase;
+  $('refreshDiscovery').hidden = !snap?.nativePhrase;
+  $('refreshDiscovery').disabled = discoveryRunning || busy;
   if (discoveryRunning) return;
   $('discoveryProgress').hidden = true;
   $('discoveryFacts').replaceChildren();
@@ -625,7 +668,7 @@ function renderDiscovery() {
   text($('discoveryStatus'), result.complete ? 'Discovery complete.' : result.reason || 'Discovery covered part of this job.');
   const facts = [
     ['Segments read', result.read + (result.total === null ? '' : ' / ' + result.total)],
-    ['TM and termbase checks', `${result.checked} / ${result.read}`],
+    ['Segments with TM and termbase evidence', `${result.checked} / ${result.read}`],
     ['Segments with TM matches', result.records.filter(row => row.matches.some(match => match.type === 'TM')).length],
     ['Segments with termbase matches', result.records.filter(row => row.matches.some(match => match.type === 'TB')).length],
   ];
@@ -653,23 +696,24 @@ function renderDiscoverySegment() {
     list.append(note);
   }
   if (!record.checked || !record.matches.length) {
-    list.append(node('p', record.checked ? 'Phrase showed no TM or termbase matches.' : 'The CAT results could not be verified.', 'sub'));
+    list.append(node('p', record.checked ? 'Phrase returned no TM or termbase matches.' : 'Phrase did not return verifiable TM and termbase results for this segment.', 'sub'));
   }
   for (const match of record.matches) {
     const card = node('div', undefined, 'segcard');
-    card.append(node('strong', [matchLabels[match.type], match.score].filter(Boolean).join(' · ')),
+    card.append(node('strong', [matchLabels[match.type], match.score, match.resource].filter(Boolean).join(' · ')),
       node('p', match.source, 'muted'), node('p', match.target));
     list.append(card);
   }
 }
 
-async function runDiscovery() {
+async function runDiscovery({refresh=false}={}) {
   const attached = tab;
   const ticket = ++discoveryTicket;
   if (!snap?.nativePhrase) throw Error('Attach a Phrase editor tab first.');
   discoveryRunning = true;
   referencePrompt=false;
-  toggle('discovery');
+  // A refresh keeps the review, the references and the open view in place.
+  if (!refresh) toggle('discovery');
   renderTasks();
   $('runDiscovery').disabled = true;
   $('discoveryFacts').hidden = true;
@@ -677,20 +721,27 @@ async function runDiscovery() {
   $('discoveryProgress').hidden = false;
   $('discoveryProgress').removeAttribute('value');
   text($('discoveryStatus'), 'Reading the Phrase job…');
-  event('Discovery is reading the editor…');
+  event(refresh ? 'Refreshing Discovery…' : 'Discovery is reading the editor…');
   let running = true;
   async function poll() {
     try {
       const progress = await rpc('discoveryProgress');
-      if (!running || tab !== attached || progress?.phase !== 'matches') return;
-      text($('discoveryStatus'), `Checking CAT matches · ${progress.visited} of ${progress.read} segments visited`);
+      if (!running || tab !== attached) return;
+      if (progress?.phase === 'saving') {
+        text($('discoveryStatus'), 'Waiting for Phrase to save your edit…');
+        event('Waiting for Phrase to save your edit…');
+        return;
+      }
+      if (progress?.phase !== 'matches') return;
+      text($('discoveryStatus'), `Looking up TM and termbase · ${progress.visited} of ${progress.read} segments`);
       $('discoveryProgress').max = progress.read;
       $('discoveryProgress').value = progress.visited;
     } catch { /* The main request reports connection failures. */ }
   }
   const timer = setInterval(poll, 750);
+  let result;
   try {
-    const result = await rpc('discover',{visitSegments:$('visitMatches').checked});
+    result = await rpc('discover',{lookups:$('visitMatches').checked});
     if (tab !== attached || discoveryTicket!==ticket) return;
     discovery = result;
     snap = result.snapshot;
@@ -702,11 +753,49 @@ async function runDiscovery() {
     render();
   }
   if (tab!==attached || discoveryTicket!==ticket) return;
+  if (refresh) return afterRefresh(result);
   if (sourcePanel.mode()==='full') toggle('jobSources');
   await sourcePanel.full();
   if (tab!==attached || discoveryTicket!==ticket) return;
   finishDiscoveryNavigation();
 }
+// Discovery again, at any time: keeps the references, the conversation and the open review.
+// Suggestions for segments that changed in Phrase are withdrawn and those segments reviewed again.
+async function refreshDiscovery() {
+  if (!snap?.nativePhrase) throw Error('Attach a Phrase job first.');
+  return runDiscovery({refresh:true});
+}
+async function afterRefresh(result) {
+  const report=[];
+  const current=reviewRun && reviewCurrent(reviewRun) ? reviewRun : null;
+  // Changed segments are reviewed again within a segment review; QA fixes wait for the next QA run.
+  const run=current?.stage==='review' ? current : null;
+  const byId=new Map(snap.segments.map(row=>[row.id,row]));
+  const requeue=[];
+  let removed=0;
+  for (const edit of [...proposals]) {
+    const row=byId.get(edit.id);
+    if (!row || C.same(row,edit.before)) continue;
+    proposals=proposals.filter(item=>item!==edit);
+    selectedProposals.delete(edit.id);
+    removed++;
+    if (sameText(row.target,edit.target)) report.push('#'+edit.id+' already has the suggested text');
+    else {
+      report.push('#'+edit.id+' changed in Phrase');
+      if (run && (draftable(row) || (!canEditPhrase() && reviewable(row)))) requeue.push(row);
+    }
+  }
+  if (run && requeue.length) {
+    run.pending=[...requeue,...run.pending.filter(row=>!requeue.some(item=>item.id===row.id))];
+    run.scopeIds=new Set([...(run.scopeIds||[]),...requeue.map(row=>row.id)]);
+  }
+  showProposals();
+  const summary=result.complete ? 'Discovery refreshed.' : result.reason || 'Discovery refreshed for part of the job.';
+  event(report.length ? summary+' '+report.join('; ')+'.' : summary);
+  if (current && removed && !proposals.length && !question) return finishManualReview(current);
+  if (!current) queueReview();
+}
+const sameText=(a,b)=>String(a??'').replace(/[\s\u00a0\u202f]+/g,' ').trim()===String(b??'').replace(/[\s\u00a0\u202f]+/g,' ').trim();
 function finishDiscoveryNavigation() {
   if (sourcePanel.needsSelection()) {
     toggle('jobSources');
@@ -722,7 +811,10 @@ function finishDiscoveryNavigation() {
   toggle('chat');
   renderTasks();
   if (referencePrompt) $('referencePromptTitle').focus();
-  else showReferenceGreeting();
+  else {
+    showReferenceGreeting();
+    queueReview();
+  }
 }
 function eligible(s){return s.locked===false&&s.confirmed===false&&!s.tagged;}
 function chosen(){return snap?.segments.filter(s=>selected.has(s.id))||[];}
@@ -858,6 +950,7 @@ async function connectBackend() {
     backendConnection=result;
     text(state,'Connected · '+(result.apiConfigured?'API key set':'AI key unset'));
     event('Local backend connected.');
+    if (!question) queueReview();
     return result;
   } catch (error) {
     text(state,'Not connected');
@@ -869,26 +962,30 @@ async function connectBackend() {
   }
 }
 
+function providerName(model) {
+  return /^claude/i.test(model||'') ? 'Claude' : 'OpenAI';
+}
+
 async function probeOpenAI(path,data={}) {
   const state=$('aiState');
   const tokenField=$('token');
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),30000);
+  const timer=setTimeout(()=>controller.abort(),60000);
   tokenField.disabled=true;
   text(state,'Testing…');
-  event('Testing OpenAI with sample text…');
+  event('Testing the AI provider with sample text…');
   try {
     const result=await request(path,data,controller.signal);
     if (result?.ok!==true || (path==='/configure-ai' && result.apiConfigured!==true)) {
-      throw Error('The OpenAI test did not return a confirmation.');
+      throw Error('The AI provider test did not return a confirmation.');
     }
     text(state,'AI ready · '+result.model);
-    event('OpenAI answered the synthetic test prompt.');
+    event(providerName(result.model)+' answered the synthetic test prompt.');
     return result;
   } catch (error) {
     if (error.code==='pairing_token_mismatch') forgetBackend();
     text(state,'AI test failed');
-    if (controller.signal.aborted) throw Error('The OpenAI test timed out.');
+    if (controller.signal.aborted) throw Error('The AI provider test timed out.');
     throw error;
   } finally {
     clearTimeout(timer);
@@ -898,26 +995,29 @@ async function probeOpenAI(path,data={}) {
 
 async function configureAI(field) {
   const apiKey=field.value.trim();
-  if (!apiKey) throw Error('Paste your OpenAI API secret key.');
+  if (!apiKey) throw Error('Paste your OpenAI or Anthropic API secret key.');
   field.value='';
   if (!backendConnection) await connectBackend();
   const result=await probeOpenAI('/configure-ai',{apiKey});
   backendConnection=result;
   text($('backendState'),'Connected · API key set');
+  if (!question) queueReview();
 }
 
 async function testAI() {
   if (!backendConnection) await connectBackend();
-  if (!backendConnection.apiConfigured) throw Error('Enter your OpenAI API key and choose Test and use key.');
+  if (!backendConnection.apiConfigured) throw Error('Enter your OpenAI or Anthropic API key and choose Test and use key.');
   await probeOpenAI('/test-ai');
 }
 
-function proposalIssue(edit) {
+// Whether a suggestion is valid for its segment, regardless of whether Phrase lets CB write.
+function proposalProblem(edit) {
+  if (edit.outdated) return edit.outdated;
   if (edit.needsReferenceCheck) return 'Recheck this suggestion with the updated references.';
   if (edit.error) return edit.error;
   if (edit.decision==='exception') return 'Review the project exception.';
   const original=edit.qaReview ? {...edit.before,confirmed:false} : edit.before;
-  if (!(snap?.demo ? eligible(original) : draftable(original))) return 'The segment is outside the editable scope.';
+  if (!(snap?.demo ? eligible(original) : reviewable(original))) return 'The segment is outside the review scope.';
   try {
     C.validateReplacement(edit.target);
     C.expectedTarget(original,edit.target);
@@ -926,6 +1026,13 @@ function proposalIssue(edit) {
   }
   if (edit.target===edit.before.target) return 'Enter a change to the current target.';
   return '';
+}
+function proposalIssue(edit) {
+  const problem=proposalProblem(edit);
+  if (problem || snap?.demo) return problem;
+  if (!canEditPhrase()) return 'Read-only preview. '+(snap?.editor?.reason||'Phrase does not allow edits in this job.');
+  const original=edit.qaReview ? {...edit.before,confirmed:false} : edit.before;
+  return draftable(original) ? '' : 'Phrase does not allow edits in this segment.';
 }
 
 const canApplyProposal=edit=>!proposalIssue(edit);
@@ -965,6 +1072,7 @@ function rememberOriginal(row,target,confirmed=row.confirmed,related=null,explan
   return {key,record,previous};
 }
 
+const withoutEffects=row=>{ if (!row || typeof row!=='object' || !('effects' in row)) return row; const {effects,...plain}=row; return plain; };
 function commitHistory(saved,row) {
   localStorage.setItem(saved.key,JSON.stringify({original:saved.record.original,last:row,related:saved.record.related,explanation:saved.record.explanation}));
 }
@@ -1010,7 +1118,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
   try {
     const after=await perform();
     ensureCurrent();
-    commitHistory(saved,after);
+    commitHistory(saved,withoutEffects(after));
     return after;
   } finally {
     for (const item of repeats) {
@@ -1030,6 +1138,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
   }
 }
 
+const shortText=value=>{ const text=String(value??'').replace(/\s+/g,' ').trim(); return text.length>60?text.slice(0,57)+'…':text; };
 async function restoreOriginal(key) {
   const entry=readChange(key);
   if (!entry) throw Error('This saved original has already been removed.');
@@ -1089,7 +1198,10 @@ async function restoreOriginal(key) {
     }
     reviewRun=null;
     render();
-    event('Restored the original target and confirmation state for '+records.map(item=>'#'+item.record.original.id).join(', ')+'.');
+    const described=records.map(({record})=>'#'+record.original.id+' to '+(record.original.target?'“'+shortText(record.original.target)+'”':'an empty target')
+      +(record.original.confirmed?' (confirmed)':' (not confirmed)'));
+    const confirmedBefore=records.some(({record})=>record.last?.confirmed===true || record.pendingConfirmed===true);
+    event('Restored '+described.join(', ')+'.'+(confirmedBefore?' Phrase may keep the confirmed version in a writable translation memory.':''));
   });
   if (!changed.length) return restore();
   setQuestion({
@@ -1147,7 +1259,7 @@ function showProposals() {
   const changes=renderChangeHistory();
   $('openHistory').hidden=!changes || Boolean(question || referencePrompt);
   root.replaceChildren();
-  if (snap?.nativePhrase && snap.jobStatus==='Accepted' && canWritePhrase() && appliedTargets.size && !applying) {
+  if (canEditPhrase() && canWritePhrase() && appliedTargets.size && !applying) {
     const confirmApplied=button('Confirm applied edits ('+appliedTargets.size+')',()=>reviewPhraseConfirmation([...appliedTargets.values()]));
     confirmApplied.id='confirmAppliedEdits';
     root.append(confirmApplied);
@@ -1239,11 +1351,21 @@ function renderProposal(edit,updateBatch) {
     pick.append(checkbox,node('strong','Segment '+edit.id));
     card.append(pick);
   } else {
+    const head=node('div',undefined,'proposal-head');
     if (snap.nativePhrase) {
       const link=button('Segment '+edit.id+' ↗',()=>rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true}),'segment-link');
       link.title='Show segment '+edit.id+' in Phrase';
-      card.append(link);
-    } else card.append(node('strong','Segment '+edit.id));
+      head.append(link);
+      if (!canEditPhrase()) head.append(node('span','Read-only preview','sub read-only'));
+    } else head.append(node('strong','Segment '+edit.id));
+    card.append(head);
+  }
+  if (edit.outdated) {
+    card.append(node('p',edit.outdated,'sub'),node('p',edit.target,'new'));
+    const actions=node('div',undefined,'toolbar');
+    actions.append(button('Review again',()=>reviewAgain(edit),'primary'),button('Dismiss',()=>dismissProposal(edit)));
+    card.append(actions);
+    return card;
   }
   const input=node('textarea',undefined,'new');
   input.id='proposalTarget'+edit.id;
@@ -1263,7 +1385,7 @@ function renderProposal(edit,updateBatch) {
   actions.append(apply);
   let draftButton;
   if (snap.nativePhrase) {
-    if (!edit.qaReview && C.phraseConfirmable(edit.before,snap.jobStatus)) {
+    if (!edit.qaReview && C.phraseConfirmable(edit.before,snap.editor)) {
       actions.append(button('Keep & confirm',()=>keepReviewTarget(edit)));
     }
     actions.append(button('Leave open',()=>leaveReviewOpen(edit)));
@@ -1317,11 +1439,117 @@ function renderProposal(edit,updateBatch) {
     card.append(restore);
   }
   card.append(why);
+  const repeats=renderRepeats(edit);
+  if (repeats) card.append(repeats);
   card.append(issue,actions);
   if (!edit.qaReview && snap.nativePhrase) card.append(context);
   update();
   return card;
 }
+
+const listNames=ids=>ids.length<2?ids.join(''):ids.slice(0,-1).join(', ')+' and '+ids.at(-1);
+// One suggestion covers every occurrence of a repeated source. The line lists the other
+// occurrences with their current wording and lets the user review them separately.
+function renderRepeats(edit) {
+  if (!snap?.nativePhrase || edit.qaReview || !edit.repeats?.length) return null;
+  const others=edit.repeats.map(id=>snap.segments.find(row=>row.id===id)).filter(Boolean);
+  if (!others.length) return null;
+  const box=node('details',undefined,'repeats');
+  box.append(node('summary','Also appears in '+(others.length===1?'segment ':'segments ')+listNames(others.map(row=>row.id))));
+  for (const row of others) {
+    const line=node('div',undefined,'jobline');
+    const state=row.confirmed?'confirmed':row.locked?'locked':'open';
+    line.append(node('span','#'+row.id+' · '+state+' · '+(row.target||'(empty)')),
+      button('Show',()=>rpc('reveal',{id:row.id,position:row.position,highlight:true})));
+    box.append(line);
+  }
+  if (others.some(row=>row.confirmed && !sameText(row.target,edit.target))) {
+    box.append(node('p','A confirmed occurrence has different wording. CAT Bridge asks before confirming over it.','sub'));
+  }
+  const open=others.filter(row=>reviewable(row) && !row.confirmed);
+  if (open.length && reviewRun && reviewCurrent(reviewRun)) box.append(button('Review separately',()=>reviewSeparately(edit,open)));
+  return box;
+}
+function reviewSeparately(edit,rows) {
+  const run=reviewRun;
+  if (!run || !reviewCurrent(run)) return;
+  edit.repeats=[];
+  run.groups?.delete(edit.id);
+  const queued=rows.filter(row=>!run.pending.some(item=>item.id===row.id));
+  run.pending.push(...queued);
+  run.total+=queued.length;
+  for (const row of queued) run.scopeIds?.add(row.id);
+  showProposals();
+  event('Segment'+(queued.length===1?' ':'s ')+listNames(queued.map(row=>row.id))+' will be reviewed separately. Phrase can still propagate a confirmed target to repetitions.');
+}
+function dismissProposal(edit) {
+  proposals=proposals.filter(item=>item!==edit);
+  selectedProposals.delete(edit.id);
+  const run=reviewRun;
+  if (run && reviewCurrent(run)) {
+    run.held.set(edit.id,'The suggestion was withdrawn after the segment changed in Phrase.');
+    return finishManualReview(run);
+  }
+  showProposals();
+}
+async function reviewAgain(edit) {
+  const row=await rpc('reveal',{id:edit.id,position:edit.before.position});
+  proposals=proposals.filter(item=>item!==edit);
+  selectedProposals.delete(edit.id);
+  const run=reviewRun && reviewCurrent(reviewRun) ? reviewRun : newReview('each');
+  if (!(draftable(row) || (!canEditPhrase() && reviewable(row)))) {
+    showProposals();
+    throw Error('Segment #'+row.id+' is no longer open for review.');
+  }
+  snap.segments=snap.segments.map(item=>item.id===row.id?row:item);
+  if (run===reviewRun && run.stage==='review') {
+    run.pending=[row,...run.pending.filter(item=>item.id!==row.id)];
+    return proposals.length ? showProposals() : requestReviewBatch(run,run.instruction);
+  }
+  return startJobReview((previewTask()||previewTasks.get('Unknown')).instruction,[row],null,run);
+}
+// Suggestions are checked against Phrase before they are shown and while they wait: a segment
+// the translator has already corrected loses its suggestion; one changed otherwise is marked.
+async function checkFreshness(background=false) {
+  if (!snap?.nativePhrase || !proposals.length || !tab) return false;
+  const attached=tab, rev=revision;
+  let live;
+  try { live=await rpc('liveRows'); } catch { return false; }
+  if (tab!==attached || revision!==rev || (background && (busy || applying || question))) return false;
+  const byId=new Map((live?.rows||[]).map(row=>[row.id,row]));
+  const done=[], changed=[];
+  for (const edit of proposals) {
+    const now=byId.get(edit.id);
+    if (!now || edit.outdated || edit.decision==='exception') continue;
+    const before=edit.before;
+    if (sameText(now.target,before.target) && now.confirmed===before.confirmed) continue;
+    if (sameText(now.target,edit.target)) done.push(edit);
+    else changed.push([edit,now]);
+  }
+  if (!done.length && !changed.length) return false;
+  proposals=proposals.filter(edit=>!done.includes(edit));
+  for (const edit of done) selectedProposals.delete(edit.id);
+  for (const [edit,now] of changed) {
+    edit.outdated=now.confirmed && sameText(now.target,edit.before.target)
+      ? 'Segment '+edit.id+' was confirmed in Phrase after this suggestion was made.'
+      : 'Segment '+edit.id+' changed in Phrase after this suggestion was made.';
+  }
+  const notes=[];
+  if (done.length) notes.push((done.length===1?'Segment ':'Segments ')+listNames(done.map(edit=>edit.id))+' already '+(done.length===1?'has':'have')+' the suggested text in Phrase.');
+  if (changed.length) notes.push((changed.length===1?'Segment ':'Segments ')+listNames(changed.map(([edit])=>edit.id))+' changed in Phrase. Review again or dismiss the outdated suggestion.');
+  event(notes.join(' '));
+  const run=reviewRun && reviewCurrent(reviewRun) ? reviewRun : null;
+  if (!proposals.length && run) {
+    if (background) void guard(()=>finishManualReview(run));
+    else await finishManualReview(run);
+  } else showProposals();
+  return true;
+}
+setInterval(()=>{
+  if (busy || freshnessCheck || applying || question || !snap?.nativePhrase || !proposals.length) return;
+  freshnessCheck=true;
+  checkFreshness(true).catch(()=>{}).finally(()=>{freshnessCheck=false;});
+},4000);
 
 function revealCurrentSuggestion() {
   if (activeTool!=='chat' || !snap?.nativePhrase || viewAllProposals || question || referencePrompt || applying) return;
@@ -1351,7 +1579,8 @@ function renderProposalReason(edit) {
     qa:'Phrase QA',workflow:'Workflow guide',cat:'CAT pane'};
   for (const citation of edit.evidence??[]) {
     const resource=citation?.kind==='cat' && matchLabels[citation.resource];
-    const label=resource ? 'Phrase '+resource.toLowerCase()
+    const named=resource && typeof citation.resourceName==='string' && citation.resourceName ? ' “'+citation.resourceName+'”' : '';
+    const label=resource ? 'Phrase '+resource.toLowerCase()+named
       : citation?.kind==='reference' && typeof citation.title==='string' ? citation.title : labels[citation?.kind];
     if (!label || typeof citation.excerpt!=='string') continue;
     const location=resource ? ' · segment #'+edit.id : citation.kind==='reference'&&citation.line?' · line '+citation.line:'';
@@ -1474,10 +1703,11 @@ function reviewSelected() {
 }
 
 function reviewPhraseConfirmation(rows,onVerified) {
-  if (!snap?.nativePhrase || snap.jobStatus!=='Accepted') throw Error('Open an accepted Phrase job to confirm segments.');
+  if (!snap?.nativePhrase) throw Error('Open a Phrase job to confirm segments.');
+  if (!canEditPhrase()) throw Error(snap.editor?.reason||'Phrase does not allow changes in this job.');
   if (!canWritePhrase()) throw Error('Sign in before confirming Phrase segments.');
   if (!rows.length) throw Error('Choose segments under More → Segment list, or apply an edit first.');
-  const unavailable=rows.find(row=>!C.phraseConfirmable(row,snap.jobStatus));
+  const unavailable=rows.find(row=>!C.phraseConfirmable(row,snap.editor));
   if (unavailable) throw Error('Choose an unlocked, unconfirmed target for segment #'+unavailable.id+'.');
   const attached=tab;
   const rev=revision;
@@ -1487,23 +1717,73 @@ function reviewPhraseConfirmation(rows,onVerified) {
     title:`Confirm ${rows.length} Phrase ${rows.length===1?'segment':'segments'}?`,
     detail:`Segments ${names}${extra}. Phrase applies the project’s translation memory and repetition settings.`,
     actions:[{label:'Confirm segments',primary:true,run:async()=>{
-      const result=await confirmPhraseSegments(rows,attached,rev);
-      if (result) onVerified?.(result.report);
+      const resume=result=>{ if (result?.report) onVerified?.(result.report); render(); };
+      const result=await confirmPhraseSegments(rows,attached,rev,true,{resume});
+      if (result && !result.paused) onVerified?.(result.report);
     }}],
   });
 }
 
-async function confirmPhraseSegments(rows,attached,rev,announce=true) {
+// Confirmed repetitions with different wording that Phrase may overwrite when `row` is confirmed.
+function repetitionConflicts(row) {
+  if (!snap?.nativePhrase || snap.editor?.repetitions?.propagate===false) return [];
+  const key=C.repetitionKey(row);
+  return snap.segments.filter(other=>other.id!==row.id && other.confirmed===true && C.repetitionKey(other)===key
+    && !sameText(other.target,row.target));
+}
+// When Phrase did not carry a grouped suggestion to the other occurrences, they stay in review.
+function queueUnpropagated(before,after) {
+  const run=reviewRun && reviewCurrent(reviewRun) ? reviewRun : null;
+  const group=run?.groups?.get(before.id);
+  if (!group?.length) return [];
+  run.groups.delete(before.id);
+  const rows=new Map(snap.segments.map(row=>[row.id,row]));
+  const missed=group.map(id=>rows.get(id)).filter(row=>row && row.confirmed===false && draftable(row)
+    && !sameText(row.target,after.target) && !proposals.some(edit=>edit.id===row.id));
+  for (const row of missed) {
+    proposals.push({id:row.id,before:row,target:after.target,originalTarget:after.target,decision:'edit',evidence:[],
+      reason:'Repetition of segment '+before.id+'. Phrase did not update this occurrence when #'+before.id+' was confirmed.'});
+  }
+  return missed.map(row=>row.id);
+}
+function continueReview(result) {
+  const run=reviewRun && reviewCurrent(reviewRun) ? reviewRun : null;
+  if (!run) { render(); return; }
+  if (result && !result.problem) run.held.delete('editor');
+  return finishManualReview(run);
+}
+async function confirmPhraseSegments(rows,attached,rev,announce=true,{approved=false,resume=continueReview}={}) {
   if (tab!==attached || revision!==rev) return;
   setQuestion(null);
+  if (!approved) {
+    const conflicts=rows.map(row=>[row,repetitionConflicts(row)]).filter(([,list])=>list.length);
+    if (conflicts.length) {
+      const detail=conflicts.map(([row,list])=>'Confirming #'+row.id+' (“'+shortText(row.target)+'”) may also change '
+        +list.map(other=>'confirmed #'+other.id+' (“'+shortText(other.target)+'”)').join(', ')+', because Phrase propagates repetitions.').join('\n');
+      setQuestion({title:'Confirm over different wording in a repetition?',detail,
+        actions:[{label:'Confirm anyway',primary:true,run:async()=>resume(await confirmPhraseSegments(rows,attached,rev,true,{approved:true,resume}))},
+          {label:'Leave unconfirmed',run:async()=>{
+            setQuestion(null);
+            const run=reviewRun && reviewCurrent(reviewRun) ? reviewRun : null;
+            for (const [row] of conflicts) run?.held.set(row.id,'Left unconfirmed: a confirmed repetition has different wording.');
+            event('Left '+listNames(conflicts.map(([row])=>'#'+row.id))+' unconfirmed.');
+            return resume({verified:0,problem:'',report:'',skipped:conflicts.map(([row])=>row.id)});
+          }}],
+        cancelLabel:'Later'});
+      return {verified:0,problem:'Waiting for your decision about a repetition with different wording.',report:'',paused:true};
+    }
+  }
   let verified=0;
   let problem='';
+  const alsoChanged=new Set(), queued=[];
   for (const before of rows) {
     if (tab!==attached || revision!==rev) break;
     event('Confirming segment #'+before.id+'…');
     try {
-      const after=await phraseMutation(before,before.target,true,()=>rpc('confirm',{before}));
+      const result=await phraseMutation(before,before.target,true,()=>rpc('confirm',{before}));
       if (tab!==attached) return;
+      const effects=result?.effects;
+      const after=withoutEffects(result);
       if (!C.same({...before,confirmed:true},after) || after.position!==before.position) {
         throw Error('The editor response did not verify the confirmation. Inspect the segment in Phrase.');
       }
@@ -1512,6 +1792,8 @@ async function confirmPhraseSegments(rows,attached,rev,announce=true) {
       appliedTargets.delete(after.id);
       selectedProposals.delete(after.id);
       proposals=proposals.filter(edit=>edit.id!==after.id);
+      for (const id of [...(effects?.propagated||[]),...(effects?.alsoConfirmed||[])]) if (id!==after.id) alsoChanged.add(id);
+      queued.push(...queueUnpropagated(before,after));
       verified++;
     } catch (error) {
       if (tab!==attached) return;
@@ -1522,6 +1804,8 @@ async function confirmPhraseSegments(rows,attached,rev,announce=true) {
   }
   if (tab!==attached) return;
   const report=`Verified ${verified} of ${rows.length} segment confirmations.`
+    +(alsoChanged.size?' Phrase also updated repetition'+(alsoChanged.size===1?' ':'s ')+listNames([...alsoChanged].map(id=>'#'+id))+'.':'')
+    +(queued.length?' Repetition'+(queued.length===1?' ':'s ')+listNames(queued.map(id=>'#'+id))+' still need'+(queued.length===1?'s':'')+' the same edit.':'')
     +(problem || (revision!==rev?' Batch stopped.':''));
   if (announce) {
     render();
@@ -1664,13 +1948,15 @@ async function validateChatContext() {
     throw Error('The Phrase view changed. Review the current rows or scan again.');
   }
   const liveRows=new Map(live.segments.map(row=>[row.id,row]));
-  snap={...captured, workflow:live.workflow, jobStatus:live.jobStatus,
+  snap={...captured, workflow:live.workflow, workflowBasis:live.workflowBasis, jobStatus:live.jobStatus, editor:live.editor,
     mounted:live.mounted, segments:captured.segments.map(row=>liveRows.get(row.id)??row)};
 }
 
 function makeRequest(message,rows,mode,warnings=[]) {
+  const groups=reviewRun && reviewCurrent(reviewRun) ? reviewRun.groups : null;
   const segments=rows.map(row=>({id:row.id,source:row.source,target:row.target,locked:row.locked,
-    confirmed:row.confirmed,tagged:row.tagged,...(row.tagged && !C.protectedText(row) && {editableText:true})}));
+    confirmed:row.confirmed,tagged:row.tagged,...(row.tagged && !C.protectedText(row) && {editableText:true}),
+    ...(groups?.get(row.id)?.length && {repeats:groups.get(row.id).slice(0,50)})}));
   const ids=new Set(segments.map(segment=>segment.id));
   const qaWarnings=warnings.filter(issue=>ids.has(issue.id)&&substantiveQA(issue)).slice(0,100).map(({id,message})=>({id,message}));
   const found = currentDiscovery();
@@ -1684,6 +1970,7 @@ function makeRequest(message,rows,mode,warnings=[]) {
       jobContext:{
         editor:snap.nativePhrase?'Phrase':snap.demo?'Demo':'Mapped reader',
         status:snap.jobStatus??null, coverage:snap.coverage??'mounted',
+        ...(snap.nativePhrase && {writable:canEditPhrase(), workflowBasis:snap.workflowBasis??null}),
         rowsRead:snap.segments.length, rowsInView:snap.expected??null, totalRows:snap.jobTotal??null,
         ...(snap.nativePhrase && {discovery:{
           mode:sourcePanel.mode(),
@@ -1741,9 +2028,9 @@ function askForPairing(plan,reason) {
 
 function askForApiKey(plan,reason) {
   setQuestion({
-    title:'What is your OpenAI API key?',
-    detail:reason||'Paste the full secret key shown when you created it. This tests the key with a sample request to OpenAI.',
-    inputLabel:'OpenAI API key',
+    title:'What is your AI provider key?',
+    detail:reason||'Paste the full OpenAI or Anthropic secret key shown when you created it. This tests the key with a sample request to that provider.',
+    inputLabel:'OpenAI or Anthropic API key',
     actions:[{label:'Test and use key',primary:true,run:async()=>{
       try { await configureAI($('questionInput')); }
       catch (error) {
@@ -1929,6 +2216,10 @@ function choosePreviewScope(message,rows,mode,warnings,qaReview) {
 }
 
 async function startPreview() {
+  if (snap?.nativePhrase && !canEditPhrase() && $('editReviewMode').value!=='each') {
+    $('editReviewMode').value='each';
+    event('Phrase does not allow edits in this job. CAT Bridge previews suggestions one at a time.');
+  }
   previewPending=true;
   renderTasks();
   try { return await send(true); }
@@ -1949,8 +2240,8 @@ async function send(preview=false) {
     if (snap.nativePhrase && !selected.size && snap.coverage==='mounted' && snap.mounted<snap.expected) await scanView(false);
     if (revision!==rev) return;
     const task=previewTask();
-    if (!task) throw Error('The current job has no supported editable workflow.');
-    const rows=snap.segments.filter(snap.demo?eligible:draftable);
+    if (!task) throw Error('Phrase did not open this job for review.');
+    const rows=snap.segments.filter(snap.demo?eligible:canEditPhrase()?draftable:reviewable);
     viewAllProposals=false;
     return choosePreviewScope(task.instruction,rows,mode);
   }
@@ -1973,6 +2264,19 @@ async function send(preview=false) {
     return sourcePanel.setMode(requestedMode);
   }
   if (/^(?:(?:run|start) )?(?:(?:basic )?discovery|discover)$/.test(command)) return runDiscovery();
+  if (/^(?:refresh|update|re-?run|re-?read|reload)(?: the)?(?: (?:discovery|job|editor|segments))?$/.test(command) && snap.nativePhrase) {
+    return refreshDiscovery();
+  }
+  if (/^(?:show|open|reopen|back to|go back to)(?: the| my)? (?:suggestions?|proposals?|review)$/.test(command) && snap.nativePhrase) {
+    return reopenReview();
+  }
+  if (/^resolve(?: (?:this|it|that|the (?:selected )?(?:comment|warning|qa warning|issue)))?$/.test(command) && snap.nativePhrase) {
+    return resolveThis();
+  }
+  const numbered=command.match(/^(only )?confirm( only)?(?: (?:segments?|rows?))? ((?:#?\d+)(?:(?:\s*,\s*|\s+(?:and|&|og)\s+|\s*,\s*(?:and|og)\s+)#?\d+)*)( only)?$/);
+  if (numbered && snap.nativePhrase) {
+    return confirmNumbered(numbered[3].match(/\d+/g),Boolean(numbered[1]||numbered[2]||numbered[4]));
+  }
   if (/^(run|start) (?:(?:native|phrase) )?(qa|quality assurance)$/.test(command)) {
     return runPhraseQA();
   }
@@ -1983,12 +2287,6 @@ async function send(preview=false) {
   }
   if (/^confirm (?:the )?(?:applied edits|segments you edited)$/.test(command)) {
     return reviewPhraseConfirmation([...appliedTargets.values()]);
-  }
-  const confirmId=command.match(/^confirm segment #?(\d+)$/)?.[1];
-  if (confirmId && snap.nativePhrase) {
-    const row=snap.segments.find(item=>item.id===confirmId);
-    if (!row) throw Error('Segment #'+confirmId+' is outside the current results. Scan or reveal it first.');
-    return reviewPhraseConfirmation([row]);
   }
   if (/^(clear filters?|show all)[.!]?$/.test(lower)) {
     snap=await rpc('filter',{clear:true});
@@ -2020,6 +2318,111 @@ async function send(preview=false) {
   const reviewLimitExceeded=rows.length>30;
   if (reviewLimitExceeded && !snap.nativePhrase) throw Error('Select at most 30 segments for this request.');
   await beginRequest(message,reviewLimitExceeded?[]:rows,mode,{chat:true,reviewLimitExceeded});
+}
+
+// "Confirm segments 4 and 7": the command is the approval. CB checks each row first and asks
+// only when Phrase would also confirm repetitions the user excluded with "only".
+async function confirmNumbered(ids,only) {
+  if (!canEditPhrase()) throw Error(snap.editor?.reason||'Phrase does not allow changes in this job.');
+  if (!canWritePhrase()) throw Error('Sign in before confirming Phrase segments.');
+  const unique=[...new Set(ids)];
+  const rows=[], notes=[];
+  for (const id of unique) {
+    const row=snap.segments.find(item=>item.id===id);
+    if (!row) notes.push('#'+id+' is outside the rows CAT Bridge has read. Refresh Discovery first.');
+    else if (row.confirmed===true) notes.push('#'+id+' is already confirmed.');
+    else if (!C.phraseConfirmable(row,snap.editor)) notes.push('#'+id+' cannot be confirmed (locked, read-only or without a target).');
+    else rows.push(row);
+  }
+  const attached=tab, rev=revision;
+  const finish=result=>{
+    if (!result || tab!==attached) return;
+    const report=[result.report,...notes].filter(Boolean).join(' ');
+    history.push({user:'Confirm '+unique.map(id=>'#'+id).join(', '),assistant:report});
+    bubble('assistant',report);
+    event(report);
+    render();
+  };
+  if (!rows.length) return finish({report:''});
+  const listed=new Set(rows.map(row=>row.id));
+  const keys=new Set(rows.map(C.repetitionKey));
+  const extra=snap.editor?.repetitions?.confirm===false ? [] : snap.segments.filter(row=>!listed.has(row.id)
+    && row.confirmed===false && keys.has(C.repetitionKey(row))).map(row=>'#'+row.id);
+  const go=async()=>{
+    const result=await confirmPhraseSegments(rows,attached,rev,true,{resume:finish});
+    if (result && !result.paused) finish(result);
+  };
+  if (only && extra.length) {
+    return setQuestion({title:'Phrase may also confirm repetitions',
+      detail:'Confirming '+listNames(rows.map(row=>'#'+row.id))+' can also confirm '+listNames(extra)+', because Phrase confirms repetitions together.',
+      actions:[{label:'Confirm anyway',primary:true,run:go}]});
+  }
+  return go();
+}
+
+// "Resolve this": the open comment thread, or the QA warning, on the segment selected in Phrase.
+async function resolveThis() {
+  const picked=await rpc('selection');
+  const id=picked?.active;
+  if (!id) {
+    bubble('assistant','Select the segment with the comment or QA warning in Phrase, then say “Resolve this” again.');
+    return event('No segment is selected in Phrase.');
+  }
+  const threads=(picked.threads||[]).filter(thread=>thread.display===id);
+  const shown=await rpc('qa');
+  const warnings=shown.ready ? shown.issues.filter(issue=>issue.id===id && substantiveQA(issue)) : [];
+  const resolveThread=async thread=>{
+    setQuestion(null);
+    await rpc('resolveComment',{threadId:thread.threadId});
+    const report='Resolved the comment on segment #'+id+'.';
+    history.push({user:'Resolve this',assistant:report});
+    bubble('assistant',report);
+    event(report);
+  };
+  const chooseThread=()=>setQuestion({title:'Which comment on segment #'+id+' should I resolve?',detail:'',
+    actions:threads.slice(0,3).map(thread=>({label:shortText(thread.text)||'Comment',run:()=>resolveThread(thread)}))});
+  if (threads.length && warnings.length) {
+    return setQuestion({title:'Resolve the comment or the QA warning on segment #'+id+'?',detail:'',
+      actions:[{label:'Comment',primary:true,run:()=>threads.length===1?resolveThread(threads[0]):chooseThread()},
+        {label:'QA warning',run:()=>reviewWarningsFor(id)}]});
+  }
+  if (threads.length===1) return resolveThread(threads[0]);
+  if (threads.length>1) return chooseThread();
+  return reviewWarningsFor(id);
+}
+async function reviewWarningsFor(id) {
+  setQuestion(null);
+  const qa=await collectPhraseQA();
+  const warnings=qa.issues.filter(issue=>issue.id===id && substantiveQA(issue));
+  if (!warnings.length) {
+    bubble('assistant','Segment #'+id+' has no open comment or QA warning that CAT Bridge can see.');
+    return event('Nothing to resolve on segment #'+id+'.');
+  }
+  await validateChatContext();
+  const row=snap.segments.find(item=>item.id===id);
+  if (!row || !draftable({...row,confirmed:false})) {
+    bubble('assistant','Phrase does not let CAT Bridge edit segment #'+id+'. Review the warning in Phrase.');
+    return;
+  }
+  return startJobReview('Review the supplied native Phrase QA warnings. Propose justified target corrections and use Why for the explanation. Keep the warning list in Phrase. Mention any decision that needs attention. Only propose a warning exception when an exact project rule or approved term establishes it.',
+    [row],{baseline:qa},newReview('each'));
+}
+// "Show suggestions" returns to the current review instead of starting a new one.
+async function reopenReview() {
+  setQuestion(null);
+  toggle('chat');
+  if (proposals.length) {
+    viewAllProposals=false;
+    showProposals();
+    $('proposals').scrollIntoView({block:'start'});
+    return event(proposals.length+' suggestion'+(proposals.length===1?'':'s')+' waiting for review.');
+  }
+  if (reviewRun && reviewCurrent(reviewRun)) {
+    renderRunSummary();
+    if (reviewRun.pending.length) return requestReviewBatch(reviewRun,reviewRun.instruction);
+    return event(reviewRun.status+(reviewRun.detail?' · '+reviewRun.detail:''));
+  }
+  return startPreview();
 }
 
 async function executeRequest(plan) {
@@ -2116,7 +2519,7 @@ async function executeRequest(plan) {
         candidate.qaIssue=plan.qaReview.baseline.issues.find(warning=>warning.id===proposal.id && substantiveQA(warning));
         if (!candidate.qaIssue) continue;
       }
-      if (!canApplyProposal(candidate)) continue;
+      if (proposalProblem(candidate)) continue;
       // A chat refinement replaces only its own card and preserves the rest of the review.
       proposals=proposals.filter(edit=>edit.id!==candidate.id);
       proposals.push(candidate);
@@ -2132,7 +2535,13 @@ async function executeRequest(plan) {
 set('attach',()=>attach());
 set('scan',async()=>{await refresh();event('Mounted rows refreshed.');});
 set('scanView',scanView);
-set('runDiscovery',runDiscovery);
+set('runDiscovery',()=>runDiscovery());
+set('refreshDiscovery',refreshDiscovery);
+$('repetitionMode').value=localStorage.getItem(repetitionModeKey)==='separate'?'separate':'group';
+$('repetitionMode').onchange=()=>{
+  localStorage.setItem(repetitionModeKey,$('repetitionMode').value);
+  event($('repetitionMode').value==='group'?'Repetitions are grouped into one suggestion.':'Each repetition is reviewed separately.');
+};
 $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
   if(reviewRun)showStage(reviewRun,'Stopped','Verified changes are available in Change history.');

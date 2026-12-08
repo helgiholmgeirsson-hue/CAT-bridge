@@ -1,4 +1,5 @@
-/* Only read the open Phrase Jobs page. Navigation never touches the status controls. */
+/* Only read the open Phrase Jobs page. Navigation never touches the status controls.
+   Open jobs are listed; the editor itself then says whether CAT Bridge may edit. */
 (function (root) {
   const home = 'https://cloud.memsource.com/web/job2/list';
 
@@ -21,8 +22,8 @@
       const id = /^jobPart-([A-Za-z0-9]+)$/.exec(row.id)?.[1];
       const status = row.querySelector('.jlc--job-status, .jobStatus')?.textContent.trim();
       const name = row.querySelector('.jlc--file-info a.twe, .jlc--file-info a')?.textContent.trim();
-      if (id && name && status === 'Accepted') {
-        jobs.push({id, name, project: row.querySelector('.jlc--project')?.textContent.trim() || ''});
+      if (id && name && ['New', 'Emailed', 'Accepted'].includes(status)) {
+        jobs.push({id, name, status, project: row.querySelector('.jlc--project')?.textContent.trim() || ''});
       }
     }
     return jobs;
@@ -37,7 +38,7 @@
   async function open(list, id) {
     const active = await chrome.tabs.get(list.id);
     if (!active.active || !isList(active.url) || !(await load(active)).some(item => item.id === id)) {
-      throw Error('The job list changed. Refresh it and select an accepted job.');
+      throw Error('The job list changed. Refresh it and select the job again.');
     }
     const url = new URL('/web/job/' + encodeURIComponent(id) + '/translate', home).href;
     const tabs = await chrome.tabs.query({windowId:active.windowId});

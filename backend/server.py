@@ -9,8 +9,28 @@ from discovery import discover_links, read_assignment_email, read_pdf_request, s
 from editor_brief import AUTOMATIC, FOLLOW_UP, OPERATOR, RESEARCH, REVIEW, SYSTEM, WORKFLOW_GUIDANCE
 ROOT=Path(__file__).parent
 TOKEN=secrets.token_urlsafe(32)
-MODEL=os.getenv('CATBRIDGE_MODEL','gpt-6.2-astra')
-KEY=os.getenv('OPENAI_API_KEY','').strip()
+OPENAI_MODEL=os.getenv('CATBRIDGE_MODEL','gpt-6.2-astra')
+CLAUDE_MODEL=os.getenv('CATBRIDGE_CLAUDE_MODEL','claude-opus-5-5')
+CLAUDE_EFFORTS=('low','medium','high','xhigh','max')
+CLAUDE_EFFORT=os.getenv('CATBRIDGE_CLAUDE_EFFORT','high').strip().lower()
+if CLAUDE_EFFORT not in CLAUDE_EFFORTS:
+    raise SystemExit('CATBRIDGE_CLAUDE_EFFORT must be one of: ' + ', '.join(CLAUDE_EFFORTS))
+ANTHROPIC_VERSION=os.getenv('CATBRIDGE_ANTHROPIC_VERSION','2026-10-21')
+
+
+def initial_provider():
+    chosen = os.getenv('CATBRIDGE_PROVIDER', '').strip().lower()
+    if chosen not in ('', 'openai', 'anthropic'):
+        raise SystemExit('CATBRIDGE_PROVIDER must be openai or anthropic.')
+    if not chosen:
+        chosen = 'anthropic' if os.getenv('ANTHROPIC_API_KEY', '').strip() and not os.getenv('OPENAI_API_KEY', '').strip() else 'openai'
+    return chosen
+
+
+# The active provider, its model and its key. A key entered in Setup switches the provider.
+PROVIDER=initial_provider()
+MODEL=CLAUDE_MODEL if PROVIDER=='anthropic' else OPENAI_MODEL
+KEY=os.getenv('ANTHROPIC_API_KEY' if PROVIDER=='anthropic' else 'OPENAI_API_KEY','').strip()
 HOST='127.0.0.1'; PORT=8765
 
 def approved_origin(origin):
@@ -27,6 +47,12 @@ def valid_request(d):
         row = {k:s.get(k) for k in ('id','source','target','locked','confirmed','tagged')}
         if s.get('editableText') is True:
             row['editableText'] = True
+        repeats = s.get('repeats')
+        if repeats is not None:
+            if not isinstance(repeats, list) or len(repeats) > 50 or not all(isinstance(item, str) and re.fullmatch(r'\d{1,18}', item) for item in repeats):
+                raise ValueError('Invalid repetition list')
+            if repeats:
+                row['repeats'] = repeats
         clean.append(row)
     d={**d,'segments':clean}; return d
 
@@ -50,6 +76,7 @@ class NoProviderRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPENAI_HTTP = urllib.request.build_opener(NoProviderRedirect())
+ANTHROPIC_HTTP = urllib.request.build_opener(NoProviderRedirect())
 
 
 @dataclass(frozen=True)
@@ -97,8 +124,9 @@ def editor_action_scope(d, context):
         scope.update({name: ids, name + 'Count': count})
     scope['reviewLimitExceeded'] = controls.get('reviewLimitExceeded') is True
     context['editorControls'] = scope
+    # Confirmation is offered only when Phrase reports that the job can be edited.
     return {name: definition for name, definition in EDITOR_TOOLS.items()
-            if name != 'confirm_phrase_segments' or job.get('status') == 'Accepted'}
+            if name != 'confirm_phrase_segments' or job.get('writable') is True}
 
 
 def segment_number(value):
@@ -158,6 +186,118 @@ def openai_json(messages, timeout=90, max_completion_tokens=8192, *, api_key=Non
         raise ProviderError('api_response_invalid', 'OpenAI did not return a complete answer. Try a smaller batch.') from None
 
 
+def model_json(messages, timeout=90, max_completion_tokens=8192, *, api_key=None, tools=(), provider=None, effort=None):
+    """Send one JSON request to the active provider (or the one being configured)."""
+    if (provider or PROVIDER) == 'anthropic':
+        return claude_json(messages, timeout=max(timeout, 600), max_tokens=max_completion_tokens,
+                           api_key=api_key, tools=tools, effort=effort)
+    return openai_json(messages, timeout, max_completion_tokens, api_key=api_key, tools=tools)
+
+
+def claude_tool(tool):
+    """Convert an OpenAI function tool into a strict Claude tool definition."""
+    return {'name': tool['name'], 'description': tool['description'], 'strict': True,
+            'input_schema': tool['parameters']}
+
+
+def claude_text_json(text):
+    """Parse the JSON object Claude was asked to return, tolerating a Markdown fence."""
+    value = text.strip()
+    fence = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', value, re.S)
+    if fence:
+        value = fence.group(1)
+    try:
+        return json.loads(value)
+    except ValueError:
+        start, end = value.find('{'), value.rfind('}')
+        if start < 0 or end <= start:
+            raise
+        return json.loads(value[start:end + 1])
+
+
+def claude_max_tokens(requested, effort):
+    # max_tokens covers thinking plus the answer on Claude Opus 5.5; thinking is always on.
+    floor = 64000 if effort in ('xhigh', 'max') else 32000 if effort == 'high' else 16000
+    return max(requested, floor)
+
+
+def claude_json(messages, timeout=600, max_tokens=8192, *, api_key=None, tools=(), effort=None):
+    key = KEY if api_key is None else api_key
+    if not key:
+        raise ProviderError('api_key_missing', 'Enter your Anthropic API key in CAT Bridge Setup.')
+    effort = effort or CLAUDE_EFFORT
+    system = '\n\n'.join(message['content'] for message in messages if message['role'] == 'system')
+    system += '\n\nAnswer with one JSON object only, without Markdown or any text around it.'
+    body = {
+        'model': CLAUDE_MODEL, 'max_tokens': claude_max_tokens(max_tokens, effort), 'system': system,
+        'messages': [{'role': 'user', 'content': message['content']} for message in messages if message['role'] != 'system'],
+        'output_config': {'effort': effort},
+    }
+    if tools:
+        body['tools'] = [claude_tool(tool) for tool in tools]
+    response_data = claude_response(body, key, timeout)
+    try:
+        content = response_data['content']
+        calls = [block for block in content if block['type'] == 'tool_use']
+        if calls:
+            if not tools or len(calls) != 1 or not isinstance(calls[0]['name'], str) or not isinstance(calls[0]['input'], dict):
+                raise ValueError('Unexpected editor tool call.')
+            return EditorCall(calls[0]['name'], calls[0]['input'])
+        text = ''.join(block['text'] for block in content if block['type'] == 'text')
+        return claude_text_json(text)
+    except (ValueError, KeyError, TypeError):
+        raise ProviderError('api_response_invalid', 'Claude did not return a complete answer. Try a smaller batch.') from None
+
+
+def claude_response(body, key, timeout):
+    request = urllib.request.Request(
+        'https://api.anthropic.com/v1/messages', data=json.dumps(body).encode(),
+        # The API accepts developer keys and access tokens as a bearer token.
+        headers={'Authorization': 'Bearer ' + key, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json'}, method='POST',
+    )
+    try:
+        with ANTHROPIC_HTTP.open(request, timeout=timeout) as response:
+            response_data = json.load(response)
+    except urllib.error.HTTPError as error:
+        guidance = {
+            400: 'Anthropic rejected the request. Check CATBRIDGE_CLAUDE_MODEL and CATBRIDGE_CLAUDE_EFFORT.',
+            401: 'Anthropic rejected the API key. Enter a valid key in CAT Bridge Setup.',
+            403: 'Anthropic denied access. Check the key’s workspace permissions and model access.',
+            404: 'Anthropic could not find the configured model. Check CATBRIDGE_CLAUDE_MODEL.',
+            429: 'Anthropic reported a usage or rate limit. Check API billing and limits before retrying.',
+            529: 'Anthropic is temporarily overloaded. Try again shortly.',
+        }
+        code = 'api_key_invalid' if error.code == 401 else 'api_http_error'
+        raise ProviderError(code, guidance.get(error.code, f'Anthropic returned HTTP {error.code}.')) from None
+    except (OSError, ValueError):
+        raise ProviderError('api_unreachable', 'The backend could not connect to Anthropic or read its response.') from None
+    if isinstance(response_data, dict) and response_data.get('stop_reason') == 'refusal':
+        raise ProviderError('api_refusal', 'Claude declined this request.')
+    try:
+        stop = response_data['stop_reason']
+        if stop not in ('end_turn', 'tool_use', 'stop_sequence'):
+            raise ValueError('Incomplete response.')
+        return response_data
+    except (ValueError, KeyError, TypeError):
+        raise ProviderError('api_response_invalid', 'Claude did not return a complete answer. Try a smaller batch.') from None
+
+
+def claude_lookup_urls(term):
+    """Run Claude's web search for one public term and return the cited URLs."""
+    response = claude_response({
+        'model': CLAUDE_MODEL, 'max_tokens': 16000, 'output_config': {'effort': 'medium'},
+        'tools': [{'type': 'web_search_20250305', 'name': 'web_search', 'max_uses': 3}],
+        'system': 'Look up this public name or term. Cite an official primary source and an independent source when available. Search only for the supplied term.',
+        'messages': [{'role': 'user', 'content': term}],
+    }, KEY, 120)
+    urls = []
+    for block in response.get('content', []):
+        for citation in block.get('citations') or []:
+            if citation.get('type') == 'web_search_result_location' and citation.get('url'):
+                urls.append(citation['url'])
+    return urls
+
+
 def provider_response(body, key, timeout):
     request = urllib.request.Request(
         'https://api.openai.com/v1/responses', data=json.dumps(body).encode(),
@@ -185,27 +325,31 @@ def provider_response(body, key, timeout):
         raise ProviderError('api_response_invalid', 'OpenAI did not return a complete answer. Try a smaller batch.') from None
 
 
-def check_ai(*, api_key=None):
-    result = openai_json([
+def check_ai(*, api_key=None, provider=None):
+    provider = provider or PROVIDER
+    result = model_json([
         {'role': 'system', 'content': 'This is a connection test. Return exactly the JSON object {"ok":true}.'},
         {'role': 'user', 'content': 'Test the CAT Bridge connection.'},
-    ], timeout=25, max_completion_tokens=1024, api_key=api_key)
+    ], timeout=25, max_completion_tokens=1024, api_key=api_key, provider=provider, effort='low')
+    name = 'Claude' if provider == 'anthropic' else 'OpenAI'
     if not isinstance(result, dict) or result.get('ok') is not True:
-        raise ProviderError('api_response_invalid', 'OpenAI answered, but the model did not return the expected test response.')
-    return {'ok': True, 'model': MODEL}
+        raise ProviderError('api_response_invalid', f'{name} answered, but the model did not return the expected test response.')
+    return {'ok': True, 'model': CLAUDE_MODEL if provider == 'anthropic' else OPENAI_MODEL}
 
 
 def configure_ai(payload):
-    global KEY
+    global KEY, MODEL, PROVIDER
     if not isinstance(payload, dict) or set(payload) != {'apiKey'} or not isinstance(payload['apiKey'], str):
-        raise ValueError('Enter an OpenAI API secret key.')
+        raise ValueError('Enter an OpenAI or Anthropic API secret key.')
     key = payload['apiKey'].strip()
     if key.startswith('key_'):
         raise ValueError('This is a key ID. Copy the full OpenAI secret key shown when you create it.')
     if not re.fullmatch(r'sk-[A-Za-z0-9_-]{1,512}', key):
-        raise ValueError('Enter the full OpenAI secret key beginning with sk-.')
-    result = check_ai(api_key=key)
-    KEY = key
+        raise ValueError('Enter the full secret key: OpenAI keys begin with sk-, Anthropic keys with sk-ant-.')
+    provider = 'anthropic' if key.startswith('sk-ant-') else 'openai'
+    result = check_ai(api_key=key, provider=provider)
+    KEY, PROVIDER = key, provider
+    MODEL = CLAUDE_MODEL if provider == 'anthropic' else OPENAI_MODEL
     return {**result, 'apiConfigured': True}
 
 
@@ -245,9 +389,9 @@ def matching_evidence(items, segment, context, guidance):
     for row in context.get('catEvidence', []):
         if row['id'] != segment['id']:
             continue
-        details.append(('note', row['note']))
+        details.append(('note', row['note'], ''))
         for match in row['matches']:
-            details.extend((match['type'], match[key]) for key in ('source', 'target'))
+            details.extend((match['type'], match[key], match.get('resource', '')) for key in ('source', 'target'))
     references = context.get('referenceEvidence', [])
     evidence = []
     seen = set()
@@ -260,7 +404,8 @@ def matching_evidence(items, segment, context, guidance):
         excerpt = excerpt.strip()
         if not 2 <= len(excerpt) <= 300 or (kind, excerpt) in seen:
             continue
-        resource = next((label for label, text in details if excerpt in text), None) if kind == 'cat' else None
+        found = next(((label, name) for label, text, name in details if excerpt in text), None) if kind == 'cat' else None
+        resource, resource_name = found if found else (None, '')
         match = next((text for text in passages.get(kind, []) if isinstance(text, str) and excerpt in text), None)
         cited = None
         if kind == 'reference':
@@ -281,6 +426,8 @@ def matching_evidence(items, segment, context, guidance):
         citation = {'kind': kind, 'excerpt': excerpt}
         if resource:
             citation['resource'] = resource
+            if resource_name:
+                citation['resourceName'] = resource_name
         if cited:
             citation.update(cited)
         elif kind == 'reference':
@@ -310,7 +457,13 @@ def cat_evidence(value, segment_ids):
                 raise ValueError('Invalid CAT match')
             if match['type'] not in ('TM', 'TB', 'NT') or len(match['score']) > 80 or any(len(match[key]) > 170 for key in ('source', 'target')):
                 raise ValueError('Invalid CAT match')
-            cleaned.append({key: match[key] for key in fields})
+            resource = match.get('resource', '')
+            if not isinstance(resource, str) or len(resource) > 120:
+                raise ValueError('Invalid CAT resource name')
+            item = {key: match[key] for key in fields}
+            if resource:
+                item['resource'] = resource
+            cleaned.append(item)
         evidence.append({'id': row['id'], 'note': note, 'matches': cleaned})
         seen.add(row['id'])
     return evidence
@@ -371,23 +524,26 @@ def research_public(requests, segments):
             continue
         by_term[term_key] = set()
         try:
-            response = provider_response({
-                'model': MODEL, 'store': False, 'max_output_tokens': 1800,
-                'tools': [{'type': 'web_search'}], 'tool_choice': 'required',
-                'input': [{'role': 'developer', 'content': 'Look up this public name or term. Cite an official primary source and an independent source when available. Search only for the supplied term.'},
-                          {'role': 'user', 'content': term}],
-            }, KEY, 45)
+            if PROVIDER == 'anthropic':
+                cited = claude_lookup_urls(term)
+            else:
+                response = provider_response({
+                    'model': MODEL, 'store': False, 'max_output_tokens': 1800,
+                    'tools': [{'type': 'web_search'}], 'tool_choice': 'required',
+                    'input': [{'role': 'developer', 'content': 'Look up this public name or term. Cite an official primary source and an independent source when available. Search only for the supplied term.'},
+                              {'role': 'user', 'content': term}],
+                }, KEY, 45)
+                cited = [citation.get('url') for entry in response.get('output', [])
+                         for part in entry.get('content', []) for citation in part.get('annotations', [])
+                         if citation.get('type') == 'url_citation']
             urls = []
-            for entry in response.get('output', []):
-                for part in entry.get('content', []):
-                    for citation in part.get('annotations', []):
-                        if citation.get('type') == 'url_citation':
-                            try:
-                                url = safe_url(citation.get('url'))
-                            except ValueError:
-                                continue
-                            if url not in urls:
-                                urls.append(url)
+            for candidate in cited:
+                try:
+                    url = safe_url(candidate)
+                except ValueError:
+                    continue
+                if url not in urls:
+                    urls.append(url)
             pages = discover_links({'links': urls[:3], 'mode': 'enhanced'})['sources'] if urls else []
             words = [word.casefold() for word in term.split() if len(word) > 1]
             count = len(references)
@@ -462,7 +618,7 @@ def ai(d):
     if full:
         system += '\n\n' + RESEARCH
     def evaluate():
-        return openai_json([
+        return model_json([
             {'role': 'system', 'content': system},
             {'role': 'user', 'content': json.dumps({'instruction': d['message'], 'data': context}, ensure_ascii=False)},
         ], tools=tools.values())
@@ -610,10 +766,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def prompt_for_api_key():
-    print('Enter an OpenAI API key for live AI, or press Enter for the offline demo.', flush=True)
+    print('Enter an OpenAI or Anthropic API key for live AI, or press Enter for the offline demo.', flush=True)
     with warnings.catch_warnings():
         warnings.simplefilter('error', getpass.GetPassWarning)
-        return getpass.getpass('OpenAI API key: ').strip()
+        return getpass.getpass('API key: ').strip()
 
 
 if __name__ == '__main__':
@@ -627,10 +783,13 @@ if __name__ == '__main__':
         if not KEY and '--prompt-api-key' in sys.argv and sys.stdin.isatty():
             try:
                 KEY = prompt_for_api_key()
+                if KEY.startswith('sk-ant-'):
+                    PROVIDER, MODEL = 'anthropic', CLAUDE_MODEL
             except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):
                 print('\nAPI key setup cancelled. Offline demo available.', flush=True)
         print(f'CAT Bridge local backend: http://{HOST}:{PORT}', flush=True)
         print('Pairing token (paste into extension; changes each restart): ' + TOKEN, flush=True)
         print(f'Open synthetic test job: http://{HOST}:{PORT}/demo', flush=True)
-        print('External AI: ' + ('configured, requires explicit permission' if KEY else 'enter your OpenAI API key in CAT Bridge Setup'), flush=True)
+        provider_name = 'Anthropic ' + MODEL + ' at ' + CLAUDE_EFFORT + ' effort' if PROVIDER == 'anthropic' else 'OpenAI ' + MODEL
+        print('External AI: ' + (provider_name + ', requires explicit permission' if KEY else 'enter your OpenAI or Anthropic API key in CAT Bridge Setup'), flush=True)
         backend.serve_forever()

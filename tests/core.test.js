@@ -20,8 +20,34 @@ assert(!P.hasPhraseParent(['https://example.net'], 'https://cloud.memsource.com/
 assert(!P.hasPhraseParent(['https://cloud.memsource.com', 'https://example.net'], ''));
 assert(!P.hasPhraseParent(undefined, 'https://cloud.memsource.com.example.net/'));
 assert.throws(()=>C.validateReplacement('Plain text <1}'));
-assert(C.phraseDraftable({...base,readOnly:false},'Accepted'));
-assert(!C.phraseDraftable({...base,readOnly:true},'Accepted'));
+// One editor answer decides what CAT Bridge may do. Phrase's own read-only flag wins; an
+// unreadable flag means read-only; a New job that Phrase lets the user edit is editable.
+const editable=C.editorCapabilities({readOnly:false,jobStatus:'NEW',workflowSteps:0},{jobStatus:'New'});
+assert.equal(editable.writable,true);assert.equal(editable.status,'New');assert.equal(editable.source,'phrase');
+assert.equal(C.editorCapabilities({readOnly:true,jobStatus:'ACCEPTED'},{jobStatus:'Accepted'}).writable,false);
+const unknown=C.editorCapabilities({readOnly:null,jobStatus:'ACCEPTED'},{jobStatus:'Accepted'});
+assert.equal(unknown.writable,false);assert.match(unknown.reason,/did not report/);
+assert.equal(C.editorCapabilities(null,{jobStatus:'Accepted'}).writable,true);
+assert.equal(C.editorCapabilities(null,{jobStatus:'New'}).writable,true);
+for (const status of ['Completed','Delivered','Emailed',''])assert.equal(C.editorCapabilities(null,{jobStatus:status}).writable,false);
+assert.deepEqual(C.editorCapabilities({readOnly:false,repetitions:{propagate:true,confirm:true,toLocked:false}}).repetitions,{propagate:true,confirm:true,toLocked:false});
+assert.equal(C.statusLabel('COMPLETED_BY_LINGUIST'),'Completed by linguist');
+assert(C.phraseDraftable({...base,readOnly:false},editable));
+assert(!C.phraseDraftable({...base,readOnly:true},editable));
+assert(!C.phraseDraftable({...base,readOnly:false},unknown));
+assert(!C.phraseDraftable({...base,readOnly:false},'Accepted'));
+assert(C.phraseReviewable({...base,readOnly:true}));
+assert(!C.phraseReviewable({...base,confirmed:true}));
+// Workflow: a label wins; a project without workflow steps is translation; -T, -MTP and -R1 are fallbacks.
+assert.deepEqual(C.resolveWorkflow({label:'MT Post-Editing',step:'T',steps:2}),{workflow:'MTPE',basis:'label'});
+assert.deepEqual(C.resolveWorkflow({step:'R1',steps:0}),{workflow:'Translation',basis:'no-steps'});
+assert.deepEqual(C.resolveWorkflow({step:'T'}),{workflow:'Translation',basis:'file'});
+assert.deepEqual(C.resolveWorkflow({step:'MTP'}),{workflow:'MTPE',basis:'file'});
+assert.deepEqual(C.resolveWorkflow({step:'R2',steps:3}),{workflow:'Revision',basis:'file'});
+assert.deepEqual(C.resolveWorkflow({step:'X'}),{workflow:'Unknown',basis:'unknown'});
+assert.deepEqual(C.resolveWorkflow({label:'Custom QA step',step:'MTP'}),{workflow:'Unknown',basis:'unknown'});
+assert.equal(C.repetitionKey({source:'Read more',sourceTags:[]}),C.repetitionKey({source:'Read more'}));
+assert.notEqual(C.repetitionKey({source:'Read more',sourceTags:[{id:'1',kind:'open',token:'{1>'}]}),C.repetitionKey({source:'Read more'}));
 
 const {readFileSync}=require('node:fs');
 const {runInNewContext}=require('node:vm');
@@ -106,7 +132,7 @@ testConnection().catch(error=>{console.error(error);process.exitCode=1;});
 const inlineTag = {id:'1',kind:'opening',token:'1',offset:6};
 const taggedRow = {...base, readOnly:false, source:'Label text', target:'Intro text',
   tagged:true, sourceTags:[inlineTag], targetTags:[inlineTag]};
-assert(C.phraseDraftable(taggedRow,'Accepted'));
+assert(C.phraseDraftable(taggedRow,editable));
 assert.equal(C.expectedTarget(taggedRow,'Introduction text').targetTags[0].offset,13);
 assert.equal(C.expectedTarget(taggedRow,'Intro text.').targetTags[0].offset,6);
 assert.throws(()=>C.expectedTarget(taggedRow,'Other content'),/crosses an inline tag/);

@@ -110,10 +110,15 @@ function mockProposalWorkflow() {
         if (id !== tab.id || target.documentId !== frame.documentId || message.jobId !== jobId) {
           throw Error('Message was sent to the wrong editor');
         }
+        // A background freshness read, as the content script answers it from the editor rows.
+        if (message.op === 'liveRows') return {ok: true, value: {source: 'view', rows: rows.map(row => ({
+          id: row.id, source: row.source, target: row.target, confirmed: row.confirmed, locked: row.locked}))}};
         editorCalls.push(message.op);
         const snapshot = {
           demo: false, nativePhrase: true, jobId, job: 'Synthetic job',
           workflow: 'MTPE', jobStatus: 'Accepted', sourceLang: 'en', targetLang: 'da',
+          editor: {readable: true, writable: true, source: 'phrase', status: 'Accepted', reason: '', workflowSteps: null, unsaved: 0,
+            repetitions: {propagate: null, confirm: null, toLocked: null}},
           mounted: rows.length, expected: rows.length, jobTotal: rows.length, viewSignature: 'fixture',
           coverage: 'mounted', segments: rows.map(row => ({...row})),
         };
@@ -212,8 +217,8 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
     'Distinguish a stale pairing token from an API issue');
   byId('questionInput').value = 'TestPairingToken';
   choose('Connect');
-  await expect(() => asking('What is your OpenAI API key?') && byId('backendState').textContent === 'Connected · AI key unset',
-    'Ask for the OpenAI key separately after pairing');
+  await expect(() => asking('What is your AI provider key?') && byId('backendState').textContent === 'Connected · AI key unset',
+    'Ask for the AI provider key separately after pairing');
   byId('questionInput').value = 'sk-test-fixture-key';
   choose('Test and use key');
   await expect(() => asking('Accept AI processing terms') && chatRequests.length === 0,
