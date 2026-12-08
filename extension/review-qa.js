@@ -1,7 +1,7 @@
 /* Each disposition belongs to one native warning on one unchanged target. */
 const skippedWarnings=new Set();
 function warningSnapshot(row,issue) {
-  return JSON.stringify([row.nativeId||row.id,row.source,row.target,row.sourceTags,row.targetTags,warningKey(issue)]);
+  return JSON.stringify([row.nativeId||row.id,row.source,row.target,row.sourceTags,row.targetTags,row.context,row.notes,warningKey(issue)]);
 }
 function openRowWarnings(qa,row) {
   return qa.issues.filter(issue=>issue.id===row.id && substantiveQA(issue) && !skippedWarnings.has(warningSnapshot(row,issue)));
@@ -35,11 +35,13 @@ function warningActions(run,edit) {
 
 async function disposeWarnings(run,edit,entries,skip) {
   if (!reviewCurrent(run)) return;
-  let latest=edit.qaReview.baseline, applied=0, problem='';
+  let latest=edit.qaReview.baseline, problem='';
+  const ignored=[];
   try {
     for (const {row,issue} of entries) {
       const current=await rpc('row',{id:row.id,position:row.position});
-      if (!reviewCurrent(run) || !C.same(row,current)) throw Error('The segment changed. Review the current warning.');
+      if (!reviewCurrent(run) || !C.same(row,current) || warningSnapshot(row,issue)!==warningSnapshot(current,issue))
+        throw Error('The segment changed. Review the current warning.');
       if (skip) skippedWarnings.add(warningSnapshot(current,issue));
       else {
         const state=await rpc('qa');
@@ -47,8 +49,7 @@ async function disposeWarnings(run,edit,entries,skip) {
         if (!reviewCurrent(run) || !state.ready || found.length!==1 || !found[0].canIgnore) throw Error('The warning changed or cannot be ignored in Phrase.');
         const observed=await rpc('qaIgnoreVerified',{...found[0],reason:'The translator chose Ignore for this warning.'});
         if (!reviewCurrent(run) || !observed.ready || observed.issues.some(w=>warningKey(w)===warningKey(issue) && !w.ignored)) throw Error('Phrase did not verify Ignore.');
-        applied++;
-        run.exceptions++;
+        ignored.push(issue);
       }
       proposals=proposals.filter(p=>!p.qaIssue || warningKey(p.qaIssue)!==warningKey(issue));
       run.held.delete(row.id);run.heldEdits.delete(row.id);run.questions.delete(row.id);
@@ -59,9 +60,15 @@ async function disposeWarnings(run,edit,entries,skip) {
   setQuestion(null);
   if (!skip) latest=await collectPhraseQA();
   if (!reviewCurrent(run)) return;
+  for (const issue of ignored) {
+    if (latest.issues.some(w=>warningKey(w)===warningKey(issue) && !w.ignored)) {
+      problem='The warning on segment '+issue.id+' is still open after running Phrase QA again.';
+    } else run.exceptions++;
+  }
+  run.pending=run.pending.filter(row=>openRowWarnings(latest,row).length);
   edit.qaReview.baseline=latest;
   if (problem) {
-    run.held.set('editor',(applied?'Ignored '+applied+' before stopping. ':'')+problem);
+    run.held.set('editor',problem);
     event(run.held.get('editor'));
   }
   showProposals();

@@ -340,6 +340,13 @@ async function finishReview(run) {
   const discussions=await rpc('openComments');
   if (!reviewCurrent(run)) return;
   if (discussions.length) {run.finalTargets=null;return runPhraseQA(undefined,run);}
+  const qa=await collectPhraseQA();
+  if (!reviewCurrent(run)) return;
+  const findings=result=>JSON.stringify(result.issues.map(issue=>[warningKey(issue),issue.ignored]).sort());
+  if (qa.view!==run.view || findings(qa)!==findings(run.lastQA)) {
+    run.finalTargets=null;
+    return finishHandoff(run,qa);
+  }
   await backToJobs(run.leftOpen?undefined:tab.jobId);
 }
 set('backToJobs',backToJobs);
@@ -1489,7 +1496,7 @@ function revealCurrentSuggestion() {
   lastRevealedSuggestion=edit;
   const attached=tab;
   // Keep the card interactive. An immediate Apply waits for this read before writing.
-  const navigation=(edit.qaIssue ? goToWarning(edit.qaIssue) : rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true})).catch(error=>{
+  const navigation=(edit.qaIssue ? goToWarning(edit.qaIssue,false) : rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true})).catch(error=>{
     if (tab!==attached || proposals[proposalIndex]!==edit) return;
     const details=$('proposals').querySelector('.segment-context');
     if (details) details.open=true;
@@ -1731,11 +1738,11 @@ function renderQA(q) {
 const substantiveQA=issue=>!issue.ignored && !/^(?:(?:segments?\s+)?not confirmed|unconfirmed(?:\s+segments?)?)$/i.test(issue.type??issue.message);
 const warningKey=issue=>JSON.stringify([issue.id,issue.type??'',issue.message]);
 
-async function goToWarning(expected) {
+async function goToWarning(expected,announce=true) {
   const current=(await rpc('qa')).issues.find(issue=>warningKey(issue)===warningKey(expected) && issue.ignored===expected.ignored);
   if (!current) throw Error('Phrase has refreshed the warnings. Run QA again to review the current results.');
   await rpc('qaClick',current);
-  event('Opened segment #'+current.id+' in Phrase.');
+  if (announce) event('Opened segment #'+current.id+' in Phrase.');
 }
 
 async function collectPhraseQA() {

@@ -303,8 +303,9 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   await expect(() => chatRequests.length === 5 && cards().length===1 && firstTarget().value==='QA correction'
     && attempted.join(',') === '2,1,3,4' && editorCalls.includes('runQA') && byId('qa').hidden
     && !byId('issues').childElementCount, 'Run Phrase QA and prepare fixes with no duplicate list');
+  await expect(() => !byId('attach').disabled, 'Wait for the QA proposal to be ready for input');
   Array.from(cards()[0].querySelectorAll('button')).find(button=>button.textContent==='Show in Phrase').click();
-  await expect(() => editorCalls[editorCalls.length - 1] === 'qaClick' && status().includes('Opened segment #2'),
+  await expect(() => !byId('attach').disabled && editorCalls[editorCalls.length - 1] === 'qaClick' && status().includes('Opened segment #2'),
     'Open the native warning’s segment');
 
   document.querySelector('[data-tab="segments"]').click();

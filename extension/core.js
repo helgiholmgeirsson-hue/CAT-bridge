@@ -8,6 +8,13 @@
   const sameTags = (a,b) => JSON.stringify(tagSequence(a)) === JSON.stringify(tagSequence(b));
   function validateReplacement(text, row) {
     if (typeof text !== 'string' || !text.trim() || text.length > 20000) throw Error('Invalid replacement.');
+    // Keep literal examples in technical copy. An escape or broken glyph between a
+    // number and a unit in a new suggestion is not a usable spacing character.
+    const brokenSpace=/\d(\s*(?:\\u00a0|\\xa0|\uFFFD(?:a0)?|□a0)\s*)(?=[%‰])/gi;
+    for (const match of text.matchAll(brokenSpace)) {
+      if (![row?.source,row?.target].some(value=>value?.includes(match[1])))
+        throw Error('The proposed spacing contains an encoding artifact. Replace it with the intended characters.');
+    }
     if (row?.nativeId && row.tagged && sameTags(row.target,text)) {
       text = text.replace(modelTag, '');
     }

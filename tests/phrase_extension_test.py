@@ -33,6 +33,9 @@ def fixture_model(messages, tools):
     request = json.loads(messages[1]['content'])
     context = request['data']
     assert 'CAT Bridge startup brief' in system
+    if any(warning['message'].startswith('Spelling · Test term') for warning in context.get('qaWarnings') or []):
+        return {'answer':'','proposals':[],'question':{'prompt':'Is this spelling approved for this project?',
+                'choices':['Use the project spelling','Suggest an alternative']}}
     if 'commentThread' in context:
         request_text=context['commentThread'][-1]
         row,=context['segments']
@@ -595,6 +598,47 @@ def run_in_chromium(token):
             expect(panel.locator('#event')).to_have_text('Verified comment resolution on segment 4.',timeout=15000)
             assert native.evaluate("state.threads.get('other').status.name")=='unresolved'
             print('Verified three repetition originals, an unchanged peer, partial propagation, multi-pass native QA, and checked comment closure with a translator decision.')
+
+            # Two identical findings and one different term in otherwise identical segments.
+            native.evaluate("""() => {
+                state.threads.clear();
+                fixture.rows.forEach(row=>{row.confirmed=true;row.target='Reviewed copy.';});
+                fixture.populate();
+                const ignored=new Set();
+                window.ignoredFixtureWarnings=ignored;
+                function paint() {
+                  qa.qaBody.innerHTML='<table id="qa-results-table"><tbody></tbody></table>';
+                  const body=qa.qaBody.querySelector('tbody');
+                  for (const [id,term] of [[1,'Test term A'],[2,'Test term A'],[3,'Test term B']]) {
+                    if (ignored.has(id)) continue;
+                    const row=body.insertRow();
+                    row.innerHTML='<td class="seq-no">'+id+'</td><td class="type-column">Spelling</td>'
+                      +'<td class="info-column">'+term+'</td><td class="ignore-column"><button aria-label="Ignore">Ignore</button></td>';
+                    row.querySelector('button').onclick=()=>{ignored.add(id);paint();};
+                    row.querySelector('.type-column').onclick=()=>{
+                      fixture.scroller.querySelectorAll('.twe_segment').forEach(el=>
+                        el.classList.toggle('twe_active',Number(el.dataset.position)===id-1));
+                    };
+                  }
+                }
+                qa.qaRun.onclick=paint;
+            }""")
+            panel.locator('#editReviewMode').select_option('each')
+            panel_click(panel.locator('#qaTask'))
+            choices=panel.locator('#questionChoices')
+            group=choices.get_by_role('button',name='Ignore all identical (2)',exact=True)
+            expect(group).to_be_enabled(timeout=20000)
+            panel_click(group)
+            expect(panel.locator('#questionDetail')).to_contain_text('Test term B',timeout=20000)
+            assert native.evaluate('[...ignoredFixtureWarnings]')==[1,2]
+            expect(choices.get_by_role('button',name='Ignore',exact=True)).to_be_enabled()
+            panel_click(choices.get_by_role('button',name='Skip',exact=True))
+            expect(panel.locator('#runSummary h2')).to_have_text('QA checked · warnings left open',timeout=12000)
+            expect(example.frame_locator('iframe').locator('#qa-results-table .info-column')).to_have_text('Test term B')
+            panel_click(panel.get_by_role('button',name='Finish review',exact=True))
+            expect(panel.locator('#jobPicker')).to_be_visible(timeout=12000)
+            assert native.evaluate("document.querySelector('#job-status-button').textContent")=='New'
+            print('Verified native Ignore all identical, a distinct Skip, final QA and return to Jobs without changing status.')
 
             # The current Jobs view can expose a filename control instead of an editor URL.
             listing.bring_to_front()

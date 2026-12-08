@@ -1,5 +1,8 @@
 const assert=require('node:assert/strict');const C=require('../extension/core.js');
 const base={id:'1',source:'Save',target:'Gem',locked:false,confirmed:false,tagged:false};
+for (const value of ['50\\u00a0%', '50□a0%', '50�%']) assert.throws(()=>C.validateReplacement(value,base),/encoding artifact/);
+for (const value of ['50%', '50 %', '50\u00a0%']) C.validateReplacement(value,base);
+C.validateReplacement('50\\u00a0%',{...base,source:'Code example: 50\\u00a0%'});
 assert(C.checkUpdate(base,{...base},'Gem nu'));
 for(const change of [{locked:true},{locked:null},{confirmed:true},{confirmed:null},{tagged:true},{target:'changed'}])assert.throws(()=>C.checkUpdate(base,{...base,...change},'Gem nu'));
 assert.throws(()=>C.checkUpdate(base,base,'{1>Gem<1}'));assert.throws(()=>C.checkConfirm({...base,target:''}));assert.throws(()=>C.checkConfirm({...base,tagged:true}));assert.equal(C.workflow('MT Post-Editing'),'MTPE');assert.equal(C.workflow('Revision'),'Revision');assert.equal(C.workflow('Unrecognized'),'Unknown');assert(C.allowedURL('https://cloud.memsource.com/web/editor'));assert(!C.allowedURL('https://phrase.com.evil.example'));assert(!C.allowedURL('https://evilphrase.com'));assert(!C.allowedURL('http://phrase.com'));assert(C.allowedURL('http://127.0.0.1:8765/demo'));console.log('Core validation tests passed.');
