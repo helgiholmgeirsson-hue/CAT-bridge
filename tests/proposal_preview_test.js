@@ -62,7 +62,7 @@ function mockProposalWorkflow() {
       throw Error('Unexpected request in the proposal fixture');
     }
     chatRequests.push(request);
-    if (request.message.startsWith('Review the supplied native Phrase QA warnings')) {
+    if (request.reviewSegments && request.qaWarnings?.length) {
       if (request.segments.length !== 1 || request.segments[0].id !== '2'
         || request.qaWarnings.length !== 1 || request.qaWarnings[0].message !== qaResults.issues[0].message) {
         throw Error('Only send QA warnings for the eligible submitted segment');
