@@ -1,9 +1,32 @@
 /* The side panel owns one review of one editor view. Only Phrase readbacks can
    advance a write, a confirmation, or a QA handoff. */
 function newReview(mode) {
-  return {mode, tab, revision, view:snap.viewSignature, stage:'review', status:'Reviewing segments',
+  return {mode, tab, revision, view:snap.viewSignature, jobStatus:snap.jobStatus, stage:'review', status:'Preparing suggestions…',
     detail:'', pending:[], candidates:[], ready:new Map(), held:new Map(), heldEdits:new Map(), questions:new Map(), reviewed:0, written:0,
-    qaFixes:0, exceptions:0, baseline:null, total:0};
+    qaFixes:0, exceptions:0, baseline:null, total:0, suggested:0, groups:new Map()};
+}
+
+// One review item per repeated source. The other occurrences follow the suggestion when Phrase
+// propagates it, which CAT Bridge verifies after confirmation.
+function groupRepetitions(run,rows) {
+  run.groups=new Map();
+  if (localStorage.getItem(repetitionModeKey)==='separate' || snap.editor?.repetitions?.propagate===false) return rows;
+  const byKey=new Map();
+  for (const row of snap.segments) {
+    const key=C.repetitionKey(row);
+    if (!byKey.has(key)) byKey.set(key,[]);
+    byKey.get(key).push(row.id);
+  }
+  const seen=new Set(), kept=[];
+  for (const row of rows) {
+    const key=C.repetitionKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(row);
+    const others=(byKey.get(key)||[]).filter(id=>id!==row.id);
+    if (others.length) run.groups.set(row.id,others);
+  }
+  return kept;
 }
 
 function reviewCurrent(run) {
@@ -26,6 +49,7 @@ function renderRunSummary() {
     run.resume=null;
     return resume();
   },'primary'));
+  if (run.stage==='awaitingQA' && !run.resume && !question) box.append(button('Run Phrase QA',()=>runPhraseQA(undefined,run),'primary'));
   if (run.stage==='handoff') {
     if (run.finalTargets) box.append(button('Finish review',()=>finishReview(run),'primary'));
     const history=$('changeHistory');
@@ -96,11 +120,11 @@ async function startJobReview(message,rows,qa=null,existing=null) {
   clearProposals();
   run.stage=qa?'qa':'review';
   run.baseline=qa;
-  run.pending=[...rows];
+  run.pending=qa ? [...rows] : groupRepetitions(run,rows);
   run.scopeIds=new Set(rows.map(row=>row.id));
   run.instruction=message;
   run.candidates=[];
-  if (!qa) run.total=rows.length;
+  if (!qa) run.total=run.pending.length;
   viewAllProposals=false;
   if (!rows.length) return qa?finishHandoff(run,qa.baseline):afterReview(run);
   return requestReviewBatch(run,message);
@@ -109,8 +133,10 @@ async function startJobReview(message,rows,qa=null,existing=null) {
 async function requestReviewBatch(run,message) {
   if (!reviewCurrent(run)) return;
   const rows=run.pending.splice(0,20);
-  showStage(run,run.stage==='qa'?'Reviewing QA fixes':'Reviewing segments',
-    run.stage==='qa'?'Reading the findings in Phrase.':run.reviewed+' of '+run.total+' reviewed');
+  const first=run.stage!=='qa' && !run.reviewed && !run.suggested;
+  showStage(run,run.stage==='qa'?'Reviewing QA fixes':first?'Preparing suggestions…':'Reviewing segments',
+    run.stage==='qa'?'Reading the findings in Phrase.':first?'The AI linguist is reviewing '+run.total+' segment'+(run.total===1?'':'s')+'.'
+      :run.reviewed+' of '+run.total+' reviewed');
   const plan=makeRequest(message,rows,'api',run.baseline?.baseline.issues||[]);
   plan.reviewRun=run;
   plan.qaReview=run.baseline;
@@ -148,13 +174,14 @@ function readReviewedBatch(plan,response) {
       continue;
     }
     const edit={id:row.id,before:row,target:proposal.target,originalTarget:proposal.target,
-      reason:proposal.reason,evidence:proposal.evidence||[],supported:proposal.automatic===true,decision:'edit'};
+      reason:proposal.reason,evidence:proposal.evidence||[],supported:proposal.automatic===true,decision:'edit',
+      repeats:run.groups?.get(row.id)||[]};
     if (plan.qaReview) {
       edit.qaReview=plan.qaReview;
       edit.qaIssue=plan.qaReview.baseline.issues.find(issue=>issue.id===row.id && substantiveQA(issue));
       if (!edit.qaIssue) {run.held.set(row.id,'Check the current warning in Phrase.');continue;}
     }
-    const issue=proposalIssue(edit);
+    const issue=proposalProblem(edit);
     if (issue) {run.held.set(row.id,issue);continue;}
     run.candidates.push(edit);
   }
@@ -178,6 +205,10 @@ async function receiveReviewBatch(plan,response) {
     proposals=run.candidates;
     proposalIndex=0;
     run.candidates=[];
+    // A suggestion is shown only if its segment still holds the reviewed text in Phrase.
+    if (proposals.length) await checkFreshness();
+    if (!reviewCurrent(run)) return;
+    run.suggested+=proposals.length;
     if (proposals.length) {
       showStage(run,run.stage==='qa'?'Review QA fixes':'Review each target',
         run.stage==='qa'?'Apply a fix to check it in Phrase.':'Accept an edit, keep the target or leave the segment open.');
@@ -228,10 +259,12 @@ async function confirmReviewed(run,rows) {
   for (const expected of rows) {
     const candidate=snap.segments.find(row=>row.id===expected.id);
     if (C.same(candidate,{...expected,confirmed:true})) continue;
-    if (C.same(candidate,expected) && C.phraseConfirmable(candidate,snap.jobStatus)) pending.push(expected);
+    if (C.same(candidate,expected) && C.phraseConfirmable(candidate,snap.editor)) pending.push(expected);
     else run.held.set(expected.id,'The target changed after review.');
   }
-  const result=await confirmPhraseSegments(pending,run.tab,run.revision,false);
+  // After a decision about a repetition with different wording, the review continues with QA.
+  const resume=async result=>{ if (reviewCurrent(run) && result && !result.problem) return runPhraseQA(undefined,run); };
+  const result=await confirmPhraseSegments(pending,run.tab,run.revision,false,{resume});
   if (!reviewCurrent(run)) return false;
   if (!result || result.problem || result.verified!==pending.length) {
     showStage(run,'Needs review',result?.problem||'Phrase could not verify every confirmation.');
@@ -242,21 +275,27 @@ async function confirmReviewed(run,rows) {
 
 async function afterReview(run) {
   if (!reviewCurrent(run)) return;
+  showProposals(); // keeps the change history in view when the review produced no suggestions
   if (run.mode==='each') {
-    const unchanged=[...run.ready.values()].filter(row=>C.phraseConfirmable(row,snap.jobStatus) && snap.segments.some(s=>s.id===row.id && C.same(s,row)));
+    const unchanged=canEditPhrase() ? [...run.ready.values()].filter(row=>C.phraseConfirmable(row,snap.editor) && snap.segments.some(s=>s.id===row.id && C.same(s,row))) : [];
+    const nothing=!run.suggested && !run.written;
     if (unchanged.length) {
       run.stage='awaitingQA';
       const confirm=async()=>{ if (await confirmReviewed(run,unchanged)) return runPhraseQA(undefined,run); };
-      setQuestion({title:unchanged.length+' '+(unchanged.length===1?'target needs':'targets need')+' no edits. Confirm and run QA?',
+      if (nothing) showStage(run,'No changes to suggest',run.reviewed+' reviewed '+(run.reviewed===1?'segment needs':'segments need')+' no edits.');
+      setQuestion({title:(nothing?'No changes to suggest. ':'')+unchanged.length+' '+(unchanged.length===1?'target needs':'targets need')+' no edits. Confirm and run QA?',
         detail:'Phrase will save confirmed translations to writable project memories.',
         actions:[{label:'Confirm and run QA',primary:true,run:confirm},{label:'Run QA only',run:()=>runPhraseQA(undefined,run)}],
         cancelLabel:'Later',onCancel:()=>{run.resume=confirm;renderRunSummary();}});
       return;
     }
     const open=run.held.size || snap.segments.some(row=>row.confirmed!==true);
-    showStage(run,open?'Needs review':'Segment review finished',
-      open?'Some targets are still open. You can inspect them or run Phrase QA.':'The reviewed targets have been checked in Phrase.');
     run.stage='awaitingQA';
+    if (!run.total) showStage(run,'Nothing to review','Every segment in view is confirmed, locked or protected.');
+    else if (nothing && !run.held.size) showStage(run,'No changes to suggest','The AI linguist reviewed '+run.reviewed+' segment'+(run.reviewed===1?'':'s')+' and found nothing to change.');
+    else showStage(run,open?'Needs review':'Segment review finished',
+      open?'Some targets are still open. You can inspect them or run Phrase QA.':'The reviewed targets have been checked in Phrase.');
+    // Every review ends with a clear next step: the summary offers Run Phrase QA.
     if (open) return;
     setQuestion({title:'Run Phrase QA?',detail:'Phrase will open its QA pane and check the job.',
       actions:[{label:'Run Phrase QA',primary:true,run:()=>runPhraseQA(undefined,run)}],cancelLabel:'Later'});
@@ -410,7 +449,7 @@ async function finishHandoff(run,qa) {
 
 function checkHandoff(run,view) {
   if (!run.finalTargets || !view || run.status!=='Ready for your review') return false;
-  if (view.viewSignature===run.view && view.jobStatus==='Accepted'
+  if (view.viewSignature===run.view && view.jobStatus===run.jobStatus
     && view.jobTotal===run.finalTargets.size && view.expected===run.finalTargets.size
     && (view.coverage!=='view' || view.segments.length===run.finalTargets.size)
     && view.segments.every(row=>C.same(row,run.finalTargets.get(row.id)))) return false;

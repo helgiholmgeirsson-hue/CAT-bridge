@@ -110,10 +110,15 @@ function mockProposalWorkflow() {
         if (id !== tab.id || target.documentId !== frame.documentId || message.jobId !== jobId) {
           throw Error('Message was sent to the wrong editor');
         }
+        // A background freshness read, as the content script answers it from the editor rows.
+        if (message.op === 'liveRows') return {ok: true, value: {source: 'view', rows: rows.map(row => ({
+          id: row.id, source: row.source, target: row.target, confirmed: row.confirmed, locked: row.locked}))}};
         editorCalls.push(message.op);
         const snapshot = {
           demo: false, nativePhrase: true, jobId, job: 'Synthetic job',
           workflow: 'MTPE', jobStatus: 'Accepted', sourceLang: 'en', targetLang: 'da',
+          editor: {readable: true, writable: true, source: 'phrase', status: 'Accepted', reason: '', workflowSteps: null, unsaved: 0,
+            repetitions: {propagate: null, confirm: null, toLocked: null}},
           mounted: rows.length, expected: rows.length, jobTotal: rows.length, viewSignature: 'fixture',
           coverage: 'mounted', segments: rows.map(row => ({...row})),
         };

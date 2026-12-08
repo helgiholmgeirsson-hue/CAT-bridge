@@ -47,6 +47,12 @@ def valid_request(d):
         row = {k:s.get(k) for k in ('id','source','target','locked','confirmed','tagged')}
         if s.get('editableText') is True:
             row['editableText'] = True
+        repeats = s.get('repeats')
+        if repeats is not None:
+            if not isinstance(repeats, list) or len(repeats) > 50 or not all(isinstance(item, str) and re.fullmatch(r'\d{1,18}', item) for item in repeats):
+                raise ValueError('Invalid repetition list')
+            if repeats:
+                row['repeats'] = repeats
         clean.append(row)
     d={**d,'segments':clean}; return d
 
@@ -118,8 +124,9 @@ def editor_action_scope(d, context):
         scope.update({name: ids, name + 'Count': count})
     scope['reviewLimitExceeded'] = controls.get('reviewLimitExceeded') is True
     context['editorControls'] = scope
+    # Confirmation is offered only when Phrase reports that the job can be edited.
     return {name: definition for name, definition in EDITOR_TOOLS.items()
-            if name != 'confirm_phrase_segments' or job.get('status') == 'Accepted'}
+            if name != 'confirm_phrase_segments' or job.get('writable') is True}
 
 
 def segment_number(value):
@@ -382,9 +389,9 @@ def matching_evidence(items, segment, context, guidance):
     for row in context.get('catEvidence', []):
         if row['id'] != segment['id']:
             continue
-        details.append(('note', row['note']))
+        details.append(('note', row['note'], ''))
         for match in row['matches']:
-            details.extend((match['type'], match[key]) for key in ('source', 'target'))
+            details.extend((match['type'], match[key], match.get('resource', '')) for key in ('source', 'target'))
     references = context.get('referenceEvidence', [])
     evidence = []
     seen = set()
@@ -397,7 +404,8 @@ def matching_evidence(items, segment, context, guidance):
         excerpt = excerpt.strip()
         if not 2 <= len(excerpt) <= 300 or (kind, excerpt) in seen:
             continue
-        resource = next((label for label, text in details if excerpt in text), None) if kind == 'cat' else None
+        found = next(((label, name) for label, text, name in details if excerpt in text), None) if kind == 'cat' else None
+        resource, resource_name = found if found else (None, '')
         match = next((text for text in passages.get(kind, []) if isinstance(text, str) and excerpt in text), None)
         cited = None
         if kind == 'reference':
@@ -418,6 +426,8 @@ def matching_evidence(items, segment, context, guidance):
         citation = {'kind': kind, 'excerpt': excerpt}
         if resource:
             citation['resource'] = resource
+            if resource_name:
+                citation['resourceName'] = resource_name
         if cited:
             citation.update(cited)
         elif kind == 'reference':
@@ -447,7 +457,13 @@ def cat_evidence(value, segment_ids):
                 raise ValueError('Invalid CAT match')
             if match['type'] not in ('TM', 'TB', 'NT') or len(match['score']) > 80 or any(len(match[key]) > 170 for key in ('source', 'target')):
                 raise ValueError('Invalid CAT match')
-            cleaned.append({key: match[key] for key in fields})
+            resource = match.get('resource', '')
+            if not isinstance(resource, str) or len(resource) > 120:
+                raise ValueError('Invalid CAT resource name')
+            item = {key: match[key] for key in fields}
+            if resource:
+                item['resource'] = resource
+            cleaned.append(item)
         evidence.append({'id': row['id'], 'note': note, 'matches': cleaned})
         seen.add(row['id'])
     return evidence

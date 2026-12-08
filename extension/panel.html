@@ -16,9 +16,9 @@
       <label for="startDiscovery">Default Discovery</label>
       <select id="startDiscovery"><option value="basic">Basic · Editor resources</option><option value="enhanced">Enhanced · Add files and links</option><option value="full">Full · Find references automatically</option></select>
       <p class="sub" id="startScopeHelp"></p>
-      <details class="discovery-help"><summary>Editor match lookups</summary>
-        <label><input id="startVisitMatches" type="checkbox" checked> Open segments to read all TM and termbase matches</label>
-        <p class="sub">Phrase may use MT credits as you navigate. Turn this off to read the rows and the selected segment’s available matches.</p>
+      <details class="discovery-help"><summary>TM and termbase lookups</summary>
+        <label><input id="startVisitMatches" type="checkbox" checked> Look up TM and termbase matches through Phrase</label>
+        <p class="sub">CAT Bridge asks Phrase for the matches directly. It never opens segments to read them.</p>
       </details>
       <div id="startSourceAccess" hidden></div>
       <div class="start-actions"><button id="acceptStartTerms" class="primary">Accept and continue</button></div>
@@ -39,6 +39,7 @@
     <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary>
       <div class="tools-menu">
         <button id="backToJobs" hidden>Back to jobs</button>
+        <button id="refreshDiscovery" hidden>Refresh Discovery</button>
         <button class="nav" data-tab="discovery" aria-controls="discovery">Discovery details</button>
         <button class="nav" data-tab="segments" aria-controls="segments">All segments</button>
         <button id="openHistory" hidden>Change history</button>
@@ -134,10 +135,14 @@
   <h2>Discovery</h2>
   <label for="discoveryDefault">Default for new jobs</label>
   <select id="discoveryDefault"><option value="basic">Basic</option><option value="enhanced">Enhanced</option><option value="full">Full</option></select>
-  <details class="discovery-help"><summary>Editor match lookups</summary>
-    <label><input id="visitMatches" type="checkbox" checked> Open segments to read all TM and termbase matches</label>
-    <p class="sub">Opening segments can use Phrase MT credits. Turn this off to scan rows without selecting additional segments.</p>
+  <details class="discovery-help"><summary>TM and termbase lookups</summary>
+    <label><input id="visitMatches" type="checkbox" checked> Look up TM and termbase matches through Phrase</label>
+    <p class="sub">CAT Bridge asks Phrase for the matches directly. It never opens segments to read them.</p>
   </details>
+  <h2>Review</h2>
+  <label for="repetitionMode">Repetitions</label>
+  <select id="repetitionMode"><option value="group">Group repetitions</option><option value="separate">Review individually</option></select>
+  <p class="sub">Grouped repetitions get one suggestion. CAT Bridge checks which occurrences Phrase updated when the segment is confirmed.</p>
   <details class="discovery-help"><summary>What does each mode cover?</summary>
     <p><strong>Basic</strong> reads the editor, including its TM, termbase and context notes.</p>
     <p><strong>Enhanced</strong> adds the files, folders and links you choose.</p>
@@ -169,7 +174,7 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.9.2</p>
+  <p class="sub">Version 0.9.3</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
@@ -189,6 +194,7 @@
         <button data-mode="batch"><strong>Semi-automatic</strong><span>Write drafts, confirm together and review QA fixes.</span></button>
         <button data-mode="automatic"><strong>Fully automatic</strong><span>Apply supported edits, confirm targets and verify QA.</span></button>
       </div>
+      <p id="reviewHint" class="sub" role="status" hidden></p>
       <div class="toolbar"><button id="previewTask" class="primary" hidden></button><button id="qaTask"></button></div>
       <details id="editOptions" hidden><summary>Working mode</summary>
         <label for="editReviewMode" class="visually-hidden">Edit review</label>

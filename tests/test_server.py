@@ -140,7 +140,7 @@ class PairingTests(unittest.TestCase):
     def test_native_phrase_call_uses_a_typed_tool_and_preserves_exact_scope(self):
         payload = {'message': 'Could you confirm the targets I just applied?', 'mode': 'api',
                    'authorized': True, 'workflow': 'MTPE', 'segments': [],
-                   'jobContext': {'editor': 'Phrase', 'status': 'Accepted'},
+                   'jobContext': {'editor': 'Phrase', 'status': 'New', 'writable': True},
                    'editorControls': {'selected': [], 'selectedCount': 0, 'applied': ['12'], 'appliedCount': 1}}
         args = {'scope': 'applied', 'ids': []}
         with patch.object(server, 'KEY', 'test-provider-key'), patch.object(
@@ -156,9 +156,35 @@ class PairingTests(unittest.TestCase):
                          {'open_phrase_segment', 'confirm_phrase_segments', 'run_phrase_qa'})
         self.assertEqual(json.loads(sent['input'][1]['content'])['data']['editorControls']['applied'], ['12'])
 
+    def test_confirmation_follows_the_editors_answer_not_the_status_text(self):
+        payload = {'message': 'Confirm the applied targets.', 'mode': 'api', 'authorized': True, 'segments': [],
+                   'jobContext': {'editor': 'Phrase', 'status': 'Accepted', 'writable': False},
+                   'editorControls': {'selected': [], 'selectedCount': 0, 'applied': ['3'], 'appliedCount': 1}}
+        with patch.object(server, 'KEY', 'test-provider-key'), patch.object(
+                server.OPENAI_HTTP, 'open', return_value=self.response_output(
+                    {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps({'answer': 'Read-only.', 'proposals': []})}]},
+                )) as provider:
+            status, _ = self.post('/chat', body=json.dumps(payload))
+        self.assertEqual(status, 200)
+        offered = {tool['name'] for tool in json.loads(provider.call_args.args[0].data)['tools']}
+        self.assertEqual(offered, {'open_phrase_segment', 'run_phrase_qa'})
+
+    def test_repetitions_and_resource_names_are_validated(self):
+        row = {'id': '3', 'source': 'Read more', 'target': '', 'locked': False, 'confirmed': False, 'tagged': False,
+               'repeats': ['7', '12']}
+        self.assertEqual(server.valid_request({'message': 'x', 'segments': [row]})['segments'][0]['repeats'], ['7', '12'])
+        with self.assertRaises(ValueError):
+            server.valid_request({'message': 'x', 'segments': [{**row, 'repeats': ['seven']}]})
+        evidence = server.cat_evidence([{'id': '3', 'note': '', 'matches': [
+            {'type': 'TB', 'score': 'TB preferred', 'source': 'size guide', 'target': 'størrelsesguide', 'resource': 'Client terms'}]}], {'3'})
+        self.assertEqual(evidence[0]['matches'][0]['resource'], 'Client terms')
+        context = {'catEvidence': evidence, 'referenceEvidence': []}
+        cited = server.matching_evidence([{'kind': 'cat', 'excerpt': 'størrelsesguide'}], {**row, 'target': 'Se størrelsesguiden'}, context, 'x')
+        self.assertEqual(cited, [{'kind': 'cat', 'excerpt': 'størrelsesguide', 'resource': 'TB', 'resourceName': 'Client terms'}])
+
     def test_unavailable_or_unscoped_editor_calls_are_rejected(self):
         payload = {'message': 'Check the wording.', 'mode': 'api', 'authorized': True, 'segments': [],
-                   'jobContext': {'editor': 'Phrase', 'status': 'Accepted'},
+                   'jobContext': {'editor': 'Phrase', 'status': 'New', 'writable': True},
                    'editorControls': {'selected': [], 'selectedCount': 0, 'applied': [], 'appliedCount': 0}}
         cases = [
             ('complete_phrase_job', {}),

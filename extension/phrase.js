@@ -2,7 +2,6 @@
 (function (root) {
   const Core = root.CATCore;
   const rowSelector = '.twe_segment[data-position]';
-  const catResultsSelector = '.twe_cat_table tr[data-type]';
   const shellOrigin = 'https://cloud.memsource.com';
 
   function editorIdentity(url) {
@@ -38,17 +37,17 @@
   function editorMetadata(doc) {
     const name = doc.title.replace(/\s+-\s+(CAT web editor|Editor for Web)$/i, '');
     const parts = name.match(/-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z0-9_-]+)\.mxliff$/i);
-    const step = parts?.[3]?.toUpperCase();
+    const step = parts?.[3]?.toUpperCase() ?? '';
     const workflowLabel = doc.querySelector('#navbar-header-container .wf-chip')?.textContent.trim() ?? '';
-    const inferredWorkflow = step === 'MTP' ? 'MTPE' : /^R\d*$/.test(step ?? '') ? 'Revision' : 'Unknown';
-    const workflow = workflowLabel ? Core.workflow(workflowLabel) : inferredWorkflow;
+    // The editor state can still settle an unknown workflow (a project without workflow steps).
+    const workflow = Core.resolveWorkflow({label: workflowLabel, step}).workflow;
     const locale = (id, fallback) => {
       const label = doc.getElementById(id)?.getAttribute('placeholder') ?? '';
       const code = label.match(/\(([a-z]{2,3}(?:[-_][a-z0-9]{2,8})*)\)\s*$/i)?.[1];
       return (code ?? fallback ?? '').replace(/_/g, '-').toLowerCase();
     };
     return {
-      name, workflow, workflowLabel,
+      name, step, workflow, workflowLabel,
       project: doc.querySelector('#navbar-header-container a[href*="/web/project2/show/"]')?.textContent.trim().slice(0, 180) || '',
       sourceLang: locale('filter-text-source', parts?.[1]),
       targetLang: locale('filter-text-target', parts?.[2]),
@@ -190,37 +189,6 @@
     activateCell(editor, editor.closest('.twe_target'));
   }
 
-  function activateSource(row) {
-    const source = row.querySelector('.text-area-source-container');
-    const editor = source?.querySelector('.te_text_container');
-    if (!editor) throw Error('Phrase did not expose a source cell.');
-    activateCell(editor, source);
-  }
-
-  function catResults(panel) {
-    const table = panel.querySelector('.twe_cat_table');
-    const rows = [...panel.querySelectorAll(catResultsSelector)];
-    if (!rows.length) {
-      const empty = [...panel.querySelectorAll('p, div, span')].find(node => !node.childElementCount
-        && /^No matches or suggestions for this segment[.!]?$/i.test(node.textContent.trim()));
-      return {table: empty || table, state: empty ? 'empty' : 'pending', key: '', matches: []};
-    }
-    const displayed = rows.map(row => {
-      const [source, target] = row.querySelectorAll('.memory-result-text');
-      const badge = row.querySelector('.memory-result');
-      const score = badge?.textContent.trim() ?? '';
-      const sourceText = source ? readText(source).text.trim() : '';
-      const targetText = target ? readText(target).text.trim() : '';
-      const type = row.dataset.type;
-      return {type: type === 'TB' || score === 'TB' ? 'TB' : type, score, source: sourceText, target: targetText};
-    });
-    return {
-      table, state: 'results', key: JSON.stringify(displayed),
-      matches: displayed.filter(match => ['TM','TB','NT'].includes(match.type) && match.target)
-        .map(match => ({...match, source: match.source.slice(0, 1000), target: match.target.slice(0, 1000)})),
-    };
-  }
-
   const usesCommandKey = view => /mac|iphone|ipad/i.test(view.navigator.platform);
 
   function selectTarget(input) {
@@ -333,13 +301,23 @@
     let discoveryProgress = null;
     let anchors = new Map();
     let anchorSignature = null;
+    // The latest answer to "what may CAT Bridge do in this editor?". Every write rereads it.
+    let capability = null;
+    async function readCapabilities() {
+      const view = currentView(doc);
+      const state = stateBridgeReady() ? await stateRequest('capabilities', null, 2500).catch(() => null) : null;
+      capability = Core.editorCapabilities(state, {jobStatus: view.jobStatus});
+      return capability;
+    }
     function snapshot(rows, view, coverage = 'mounted', reason = '') {
       const meta = view.meta;
+      const editor = capability || Core.editorCapabilities(null, {jobStatus: view.jobStatus});
+      const resolved = Core.resolveWorkflow({label: meta.workflowLabel, step: meta.step, steps: editor.workflowSteps});
       return {
         demo: false, nativePhrase: true, jobId: identity.jobId, job: meta.name, project: meta.project,
-        workflow: meta.workflow, workflowLabel: meta.workflowLabel,
+        workflow: resolved.workflow, workflowBasis: resolved.basis, workflowLabel: meta.workflowLabel,
         sourceLang: meta.sourceLang, targetLang: meta.targetLang,
-        jobStatus: view.jobStatus, mounted: mounted(view).length,
+        jobStatus: view.jobStatus || editor.status, editor, mounted: mounted(view).length,
         expected: view.reported, jobTotal: view.total, viewSignature: view.signature, coverage, reason,
         segments: rows, cat: '', mappingReady: true,
       };
@@ -348,6 +326,10 @@
     async function scan(forDiscovery = false) {
       if (scanning || (discovering && !forDiscovery)) throw Error('A Phrase scan is already running.');
       if (writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
+      if (!forDiscovery) {
+        cancelled = false;
+        await readCapabilities();
+      }
       const startingView = currentView(doc);
       if (startingView.reported === 0 && !mounted(startingView).length) return snapshot([], startingView, 'view');
       const scroll = startingView.scroll;
@@ -357,7 +339,6 @@
       const offsets = new Map();
       let reason = '';
       scanning = true;
-      cancelled = false;
       anchors = new Map();
       anchorSignature = null;
       function collect(view) {
@@ -460,59 +441,9 @@
       return entry.row;
     }
 
-    const activeId = () => doc.querySelector('.twe_segment.twe_active .twe_position')?.textContent.trim();
-    const catPanel = () => {
-      const panel = doc.getElementById('cat-panel-content');
-      return panel?.getClientRects().length ? panel : null;
-    };
-
-    async function readCat(panel, session, entry) {
-      const alreadySelected = activeId() === entry.row.id;
-      let latest = catResults(panel);
-      let changed = false;
-      let quietSince = Date.now();
-      const observer = new doc.defaultView.MutationObserver(records => {
-        const updatesResults = records.some(record => {
-          const element = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-          return element?.closest('.twe_cat_table') || [...record.addedNodes, ...record.removedNodes].some(node =>
-            node.nodeType === 1 && (node.matches('.twe_cat_table') || node.querySelector('.twe_cat_table')));
-        });
-        if (updatesResults) {
-          changed = true;
-          quietSince = Date.now();
-        }
-      });
-      observer.observe(panel, {childList: true, subtree: true, characterData: true});
-      try {
-        if (!alreadySelected) activateSource(entry.element);
-        const result = await waitFor(() => {
-          if (cancelled) return {state: 'stopped', matches: []};
-          const currentViewState = currentView(doc);
-          if (catPanel() !== panel || currentViewState.signature !== session.signature || currentViewState.scroll !== session.scroll) {
-            throw Error('The Phrase editor view or CAT pane changed during Discovery.');
-          }
-          if (activeId() !== entry.row.id) return null;
-          const current = catResults(panel);
-          if (current.table !== latest.table || current.key !== latest.key || current.state !== latest.state) {
-            changed = true;
-            quietSince = Date.now();
-            latest = current;
-          }
-          const loading = panel.querySelector('[aria-busy="true"], [role="progressbar"]');
-          // Phrase briefly displays the empty message while fetching matches for a newly selected row.
-          const settled = current.state === 'results' ? 170 : 1450;
-          if (current.state === 'pending' || loading?.getClientRects().length
-            || (!alreadySelected && !changed) || Date.now() - quietSince < settled) return null;
-          return current;
-        }, 3300);
-        return result ?? {state: 'unavailable', matches: []};
-      } finally {
-        observer.disconnect();
-      }
-    }
-
-    // Read-only lookups through the Phrase state bridge (phrase-state.js in the page's MAIN world).
-    // They use Phrase's own TM and termbase requests, so no row is selected and no source cell is clicked.
+    // Phrase's own editor state, reached through phrase-state.js in the page's MAIN world. Lookups
+    // use Phrase's own TM and termbase requests, so no row is selected and no source cell is
+    // clicked. Writes and confirmations are verified by the adapter before and after they happen.
     const stateBridgeReady = () => doc.documentElement?.dataset.catBridgeState === 'ready';
 
     function stateRequest(method, args, timeout) {
@@ -529,7 +460,11 @@
           clearTimeout(timer);
           view.removeEventListener('message', receive);
           if (data.ok) resolve(data.value);
-          else reject(Error(data.error || 'The Phrase state bridge failed.'));
+          else {
+            const error = Error(data.error || 'The Phrase state bridge failed.');
+            error.code = data.code || null;
+            reject(error);
+          }
         }
         view.addEventListener('message', receive);
         // The message stays in this window; an opaque origin (a local test document) cannot be named.
@@ -537,26 +472,37 @@
       });
     }
 
-    const comparableText = value => String(value || '').replace(/[\s\u00a0\u202f]+/g, ' ').trim();
+    // True when the bridge can read and write this editor through Phrase's own functions.
+    async function stateWrites() {
+      if (!stateBridgeReady()) return false;
+      const health = await stateRequest('health', null, 3000).catch(() => null);
+      return health?.ok === true;
+    }
+
+    const comparableText = value => String(value || '').replace(/[\s  ]+/g, ' ').trim();
 
     function stateMatches(entry) {
       const terms = (entry.tb || []).flatMap(term => (term.targets || []).filter(target => target.text).map(target => {
         const status = target.forbidden ? 'TB forbidden' : target.preferred ? 'TB preferred' : 'TB';
         return {type: 'TB', score: (target.note ? status + ' · ' + target.note : status).slice(0, 80),
-          source: String(term.source || '').slice(0, 1000), target: String(target.text).slice(0, 1000)};
+          source: String(term.source || '').slice(0, 1000), target: String(target.text).slice(0, 1000),
+          resource: String(term.termBase || '').slice(0, 120)};
       }));
       const memory = (entry.tm || []).filter(match => match.target).sort((a, b) => b.score - a.score).slice(0, 5)
         .map(match => ({type: 'TM', score: String(Math.round(match.score * 100)),
-          source: String(match.source || '').slice(0, 1000), target: String(match.target).slice(0, 1000)}));
+          source: String(match.source || '').slice(0, 1000), target: String(match.target).slice(0, 1000),
+          resource: String(match.memory || '').slice(0, 120)}));
       return [...terms, ...memory];
     }
 
-    // Returns null when the bridge is unavailable or its segments do not match the rows read from
-    // the editor; Discovery then falls back to selecting each row.
+    // Collects TM, termbase and notes for the rows read from the editor. A segment whose answer
+    // is missing or does not match the row stays unchecked; Discovery never falls back to
+    // selecting rows or clicking source cells.
     async function discoverFromState(rows, progress) {
-      if (!stateBridgeReady()) return null;
+      const unavailable = 'Phrase’s TM and termbase lookup is not available in this editor. CAT Bridge read the segments without opening them.';
+      if (!stateBridgeReady()) return {records: [], unavailable};
       const health = await stateRequest('health', null, 3000).catch(() => null);
-      if (health?.ok !== true) return null;
+      if (health?.ok !== true) return {records: [], unavailable};
       const records = [];
       progress.phase = 'matches';
       progress.method = 'state';
@@ -564,139 +510,111 @@
         if (cancelled) return {records, stopped: true};
         const chunk = rows.slice(start, start + 20);
         const answer = await stateRequest('lookups', {displays: chunk.map(row => Number(row.id))}, 90000).catch(() => null);
+        if (cancelled) return {records, stopped: true};
         const found = new Map((answer?.segments || []).map(entry => [String(entry.display), entry]));
         for (const row of chunk) {
           const entry = found.get(row.id);
-          if (!entry || entry.error || comparableText(entry.plainSource) !== comparableText(row.source)) return null;
-          records.push({id: row.id, source: row.source, checked: true,
-            note: (entry.notes || []).join('\n').slice(0, 1800), matches: stateMatches(entry)});
+          const verified = Boolean(entry && !entry.error && comparableText(entry.plainSource) === comparableText(row.source));
+          records.push({id: row.id, source: row.source, checked: verified,
+            note: verified ? (entry.notes || []).join('\n').slice(0, 1800) : '', matches: verified ? stateMatches(entry) : []});
           progress.visited++;
-          progress.checked++;
+          if (verified) progress.checked++;
         }
       }
       return {records, stopped: false};
     }
 
-    async function discover(visitSegments = true) {
+    // Reads the job and its evidence without moving the translator's cursor. An edit in progress
+    // is saved by Phrase first; Discovery waits for it rather than reading a half-typed target.
+    async function discover(lookupMatches = true) {
       const view = currentView(doc);
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
-      const previousId = activeId();
-      const previousTop = view.scroll.scrollTop;
-      const preview = doc.getElementById('in-ctx-preview-tab');
-      const restorePreview = preview?.getAttribute('aria-selected') === 'true';
       const records = [];
-      const progress = {read: 0, total: view.total, checked: 0, visited: 0, phase: 'rows'};
+      const progress = {read: 0, total: view.total, checked: 0, visited: 0, phase: 'rows', method: 'state'};
       discoveryProgress = progress;
       const finish = (base, reason) => ({
         snapshot: base, ...progress, reason, records, phase: 'finished',
         complete: !reason && base.coverage === 'view' && view.total === base.segments.length
           && progress.checked === base.segments.length,
       });
-      let interrupted = false;
-      const interrupt = event => {
-        if (event.isTrusted) { interrupted = true; cancelled = true; }
-      };
+      const interrupt = event => { if (event.isTrusted) cancelled = true; };
       discovering = true;
       cancelled = false;
-      doc.addEventListener('pointerdown', interrupt, true);
-      doc.addEventListener('keydown', interrupt, true);
-      let movedSelection = false;
       try {
-        if (doc.activeElement?.matches('.twe_target input.twe-main-input')) {
+        await readCapabilities();
+        if (stateBridgeReady() && capability.unsaved) {
+          progress.phase = 'saving';
+          const state = await stateRequest('saved', {timeoutMs: 15000}, 20000).catch(() => null);
+          await readCapabilities();
+          if (state?.unsaved !== 0) {
+            const visible = mounted(view).map(entry => entry.row);
+            progress.read = visible.length;
+            return finish(snapshot(visible, view), 'Finish the edit in Phrase. Discovery reads the job once Phrase has saved it.');
+          }
+        } else if (!stateBridgeReady() && doc.activeElement?.matches('.twe_target input.twe-main-input')) {
           const visible = mounted(view).map(entry => entry.row);
           progress.read = visible.length;
           return finish(snapshot(visible, view), 'Finish the active target edit in Phrase, then run Discovery again.');
         }
-        const base = await scan(true);
+        progress.phase = 'rows';
+        doc.addEventListener('pointerdown', interrupt, true);
+        doc.addEventListener('keydown', interrupt, true);
+        let base;
+        try { base = await scan(true); }
+        finally {
+          doc.removeEventListener('pointerdown', interrupt, true);
+          doc.removeEventListener('keydown', interrupt, true);
+        }
         progress.read = base.segments.length;
         if (cancelled) return finish(base, 'Discovery stopped.');
         if (!base.segments.length) return finish(base, base.reason || (view.total ? 'Clear Phrase filters to include the job’s segments.' : ''));
-        const fromState = await discoverFromState(base.segments, progress).catch(() => null);
-        if (fromState) {
-          records.push(...fromState.records);
-          if (fromState.stopped) return finish(base, 'Discovery stopped.');
-          return finish(base, base.reason
-            || (view.total === null ? 'Phrase did not report the job’s total segment count.' : '')
-            || (view.total !== progress.read ? 'The current editor view covers part of the job. Clear Phrase filters to scan the entire job.' : ''));
-        }
-        progress.visited = 0;
-        progress.checked = 0;
-        progress.method = 'editor';
-        if (!visitSegments) {
-          const selected = base.segments.find(row => row.id === previousId);
-          const panel = catPanel();
-          const entry = selected && findInView(view, selected);
-          if (panel && entry && activeId() === selected.id) {
-            const result = await readCat(panel, view, entry);
-            const checked = ['results','empty'].includes(result.state);
-            const noteArea = doc.getElementById('context-note-content');
-            const note = noteArea?.getClientRects().length ? noteArea.innerText.trim().slice(0, 1800) : '';
-            records.push({id:selected.id, source:selected.source, checked, note, matches:result.matches});
-            progress.checked = Number(checked);
-          }
-          return finish(base, base.reason || (progress.checked === base.segments.length ? '' : 'Segments read. Automatic TM and termbase lookups are off.'));
-        }
-        progress.phase = 'matches';
-        let panel = catPanel();
-        if (!panel) {
-          const tab = [...doc.querySelectorAll('#right-panel-navigation-tabs button')].find(button =>
-            [button.getAttribute('aria-label'), button.getAttribute('title'), button.textContent.trim()].includes('CAT'));
-          if (enabled(tab)) {
-            tab.click();
-            panel = await waitFor(catPanel);
-          }
-        }
-        if (cancelled) return finish(base, 'Discovery stopped.');
-        if (!panel) return finish(base, 'Open the CAT tab in Phrase and run Discovery again to check TM and termbase matches.');
-        const noteTab = doc.getElementById('context-note-tab');
-        if (enabled(noteTab) && !doc.getElementById('context-note-content')?.getClientRects().length) noteTab.click();
-        movedSelection = true;
-        for (const before of base.segments) {
-          if (cancelled) break;
-          if (doc.visibilityState === 'hidden') {
-            return finish(base, 'The Phrase tab was hidden. Keep the editor visible and run Discovery again to finish the match checks.');
-          }
-          const {row, element} = await locateSegment(before.id, before.position);
-          if (!sameRow(before, row) || !findInView(view, before)) {
-            throw Error('A segment changed during Discovery. Run it again for the current job.');
-          }
-          const result = await readCat(panel, view, {row, element});
-          if (cancelled) break;
-          if (!sameRow(before, findInView(view, before)?.row)) {
-            throw Error('A segment changed during Discovery. Run it again for the current job.');
-          }
-          const checked = result.state === 'results' || result.state === 'empty';
-          const noteArea = doc.getElementById('context-note-content');
-          const note = activeId() === row.id && noteArea?.getClientRects().length ? noteArea.innerText.trim().slice(0, 1800) : '';
-          records.push({id: row.id, source: row.source, checked, note, matches: result.matches});
-          progress.visited++;
-          if (checked) progress.checked++;
-        }
-        const reason = cancelled ? 'Discovery stopped.' : base.reason
+        const coverage = base.reason
           || (view.total === null ? 'Phrase did not report the job’s total segment count.' : '')
-          || (view.total !== progress.read ? 'The current editor view covers part of the job. Clear Phrase filters to scan the entire job.' : '')
-          || (progress.checked !== progress.read ? 'Some segments did not return verifiable CAT results.' : '');
-        return finish(base, reason);
+          || (view.total !== progress.read ? 'The current editor view covers part of the job. Clear Phrase filters to scan the entire job.' : '');
+        if (!lookupMatches) return finish(base, coverage || 'Segments read. TM and termbase lookups are off.');
+        const found = await discoverFromState(base.segments, progress);
+        records.push(...found.records);
+        if (found.stopped) return finish(base, 'Discovery stopped.');
+        const evidence = found.unavailable || (progress.checked !== base.segments.length
+          ? 'Phrase supplied TM and termbase evidence for ' + progress.checked + ' of ' + base.segments.length + ' segments.' : '');
+        return finish(base, coverage || evidence);
       } finally {
-        try {
-          if (movedSelection && !interrupted && doc.visibilityState !== 'hidden' && currentView(doc).signature === view.signature) {
-            if (previousId && activeId() !== previousId && anchors.has(previousId)) {
-              const entry = await locateSegment(previousId);
-              if (!interrupted) activateSource(entry.element);
-            }
-            if (!interrupted) {
-              if (restorePreview && enabled(preview)) preview.click();
-              view.scroll.scrollTop = previousTop;
-            }
-          }
-        } catch { /* Restoration depends on the same editor view remaining available. */
-        } finally {
-          doc.removeEventListener('pointerdown', interrupt, true);
-          doc.removeEventListener('keydown', interrupt, true);
-          discovering = false;
-          discoveryProgress = null;
+        discovering = false;
+        discoveryProgress = null;
+      }
+    }
+
+    // Every target Phrase holds, without scrolling the editor when the state bridge is available.
+    async function liveRows() {
+      if (stateBridgeReady()) {
+        const rows = await stateRequest('rows', null, 5000).catch(() => null);
+        if (Array.isArray(rows)) {
+          return {source: 'state', rows: rows.map(row => ({id: String(row.display), source: row.source, target: row.target,
+            confirmed: row.confirmed, locked: row.locked}))};
         }
       }
+      const view = currentView(doc);
+      return {source: 'view', rows: mounted(view).map(({row}) => ({id: row.id, source: row.source, target: row.target,
+        confirmed: row.confirmed, locked: row.locked}))};
+    }
+
+    // The segment the user has open in Phrase and its unresolved comment threads.
+    async function selection() {
+      if (stateBridgeReady()) {
+        const value = await stateRequest('selection', null, 5000).catch(() => null);
+        if (value) {
+          return {active: value.active == null ? null : String(value.active), unsaved: value.unsaved,
+            threads: (value.threads || []).map(thread => ({...thread, display: thread.display == null ? null : String(thread.display)}))};
+        }
+      }
+      const active = doc.querySelector('.twe_segment.twe_active .twe_position')?.textContent.trim() || null;
+      return {active, unsaved: null, threads: [], limited: true};
+    }
+
+    async function resolveComment(threadId) {
+      if (typeof threadId !== 'string' || !threadId) throw Error('Choose a comment thread to resolve.');
+      if (!stateBridgeReady()) throw Error('Resolving comments needs Phrase’s editor state, which this editor does not expose.');
+      return stateRequest('resolveComment', {threadId}, 30000);
     }
 
     function findInView(session, before) {
@@ -709,6 +627,7 @@
 
     async function applyTarget(before, replacement, restoring = false) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
+      if (!restoring) cancelled = false;
       if (restoring) {
         if (typeof replacement !== 'string' || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
           throw Error('Restore tagged content in Phrase.');
@@ -717,16 +636,21 @@
       if (!Number.isSafeInteger(before.position) || !/^\d+$/.test(before.id)) {
         throw Error('The edit is missing a stable Phrase segment identifier.');
       }
-      if (!Core.phraseDraftable(before, currentView(doc).jobStatus)) throw Error('This Phrase row is outside the editable scope.');
+      const editor = await readCapabilities();
+      if (!Core.phraseDraftable(before, editor)) {
+        throw Error(editor.writable ? 'This Phrase row is outside the editable scope.' : editor.reason || 'Phrase does not allow edits in this job.');
+      }
 
       const after = Core.expectedTarget(before, replacement);
+      if (cancelled) throw Error('Stopped before applying this target.');
+      if (await stateWrites()) return applyThroughState(before, replacement, after);
       const requireOriginal = row => {
         if (!sameRow(before, row)) throw Error('The Phrase target or segment state changed after the preview.');
       };
       const session = currentView(doc);
       const readEntry = () => {
         const entry = findInView(session, before);
-        if (!entry || !Core.phraseDraftable(entry.row, session.jobStatus)) {
+        if (!entry || !Core.phraseDraftable(entry.row, editor)) {
           throw Error('The expected Phrase row is no longer visible and editable.');
         }
         return {...entry, editor: entry.element.querySelector('.twe_target .te_text_container')};
@@ -742,7 +666,6 @@
       }
 
       writing = true;
-      cancelled = false;
       let dispatched = false;
       try {
         await locateSegment(before.id, before.position);
@@ -830,15 +753,69 @@
       }
     }
 
-    async function setConfirmation(before, confirmed) {
+    // The adapter checks the job, the segment, its lock, the current target and the tags,
+    // writes only the text that differs, verifies the text before saving, puts the original back
+    // if verification fails, and requires Phrase to confirm the save. The editor row is then
+    // read back so the panel sees exactly what Phrase shows.
+    async function applyThroughState(before, replacement, after) {
+      writing = true;
+      try {
+        const session = currentView(doc);
+        await locateSegment(before.id, before.position);
+        const current = findInView(session, before)?.row;
+        if (sameRow(after, current)) return current; // A prior attempt may already have applied this exact edit.
+        if (!sameRow(before, current)) throw Error('The Phrase target or segment state changed after the preview.');
+        if (cancelled) throw Error('Stopped before applying this target.');
+        await stateRequest('applyPlain', {display: Number(before.id), source: before.source, expected: before.target, target: replacement}, 60000)
+          .catch(error => { throw Error(error.message + (error.code === 'SAVE_UNVERIFIED' || error.code === 'VERIFY_FAILED_NOT_RESTORED' ? '' : ' Nothing was changed in segment #' + before.id + '.')); });
+        const shown = await waitFor(() => {
+          const entry = findInView(session, before);
+          return entry && sameRow(after, entry.row) ? entry.row : null;
+        }, 4000);
+        if (!shown) throw Error('Phrase saved the change, but the editor did not show the expected target. Inspect segment #' + before.id + ' in Phrase.');
+        return shown;
+      } finally {
+        writing = false;
+      }
+    }
+
+    async function confirmThroughState(before, confirmed) {
+      const expected = {...before, confirmed};
+      writing = true;
+      try {
+        const session = currentView(doc);
+        await locateSegment(before.id, before.position);
+        const current = findInView(session, before)?.row;
+        if (sameRow(expected, current)) return current;
+        if (!sameRow(before, current)) throw Error('The target or segment state changed after review.');
+        if (cancelled) throw Error(confirmed ? 'Stopped before confirming this segment.' : 'Restore stopped. Inspect the segment in Phrase before retrying.');
+        const result = await stateRequest('confirm', {display: Number(before.id), source: before.source, expected: before.target, confirmed}, 45000);
+        const shown = await waitFor(() => {
+          const entry = findInView(session, before);
+          return entry && sameRow(expected, entry.row) ? entry.row : null;
+        }, 4000);
+        if (!shown) throw Error('Phrase did not show the requested confirmation state. Inspect segment #' + before.id + ' in Phrase.');
+        // Phrase can propagate a confirmed target to repetitions. Report which rows changed.
+        return {...shown, effects: {propagated: (result.propagated || []).map(String), alsoConfirmed: (result.alsoConfirmed || []).map(String)}};
+      } finally {
+        writing = false;
+      }
+    }
+
+    async function setConfirmation(before, confirmed, restoring = false) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
+      if (!restoring) cancelled = false;
       if (!Number.isSafeInteger(before?.position) || !/^\d+$/.test(before.id)) {
         throw Error('Confirmation requires a stable Phrase segment identifier.');
       }
-      const session = currentView(doc);
-      if (before.confirmed !== !confirmed || !Core.phraseConfirmable({...before, confirmed:false}, session.jobStatus)) {
-        throw Error('Choose an unlocked Phrase segment with the expected confirmation state.');
+      const editor = await readCapabilities();
+      if (before.confirmed !== !confirmed || !Core.phraseConfirmable({...before, confirmed:false}, editor)) {
+        throw Error(editor.writable ? 'Choose an unlocked Phrase segment with the expected confirmation state.'
+          : editor.reason || 'Phrase does not allow changes in this job.');
       }
+      if (cancelled) throw Error('Stopped before confirming this segment.');
+      if (await stateWrites()) return confirmThroughState(before, confirmed);
+      const session = currentView(doc);
       const expected = {...before, confirmed};
       function requireRunning() {
         if (cancelled) throw Error('Stopped before confirming this segment.');
@@ -859,7 +836,6 @@
       }
 
       writing = true;
-      cancelled = false;
       let dispatched = false;
       try {
         await locateSegment(before.id, before.position);
@@ -904,14 +880,17 @@
       }
     }
 
+    const strip = row => { if (row && typeof row === 'object') delete row.effects; return row; };
+
     async function restoreTarget(before, replacement, originalConfirmed) {
       if (scanning || discovering || writing || handlingQA) throw Error('Another Phrase editor action is still running.');
+      cancelled = false;
+      const editor = await readCapabilities();
       if (!before || typeof replacement !== 'string' || typeof originalConfirmed !== 'boolean'
-        || !Core.phraseDraftable({...before, confirmed:false}, currentView(doc).jobStatus)
+        || !Core.phraseDraftable({...before, confirmed:false}, editor)
         || before.confirmed === null || Core.hasTags(replacement) || /<\d+\}/.test(replacement)) {
         throw Error('Choose an editable Phrase target recorded in the change history.');
       }
-      cancelled = false;
       const requireRunning = () => {
         if (cancelled) throw Error('Restore stopped. Inspect the segment in Phrase before retrying.');
       };
@@ -919,11 +898,11 @@
       requireRunning();
       if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
       if (before.target === replacement && before.confirmed === originalConfirmed) return current;
-      if (current.confirmed) current = await setConfirmation(current, false);
+      if (current.confirmed) current = strip(await setConfirmation(current, false, true));
       requireRunning();
       if (current.target !== replacement) current = await applyTarget(current, replacement, true);
       requireRunning();
-      return originalConfirmed ? setConfirmation(current, true) : current;
+      return originalConfirmed ? strip(await setConfirmation(current, true, true)) : current;
     }
 
     const qaPanel = () => doc.querySelector('#qa-panel.active');
@@ -1035,7 +1014,9 @@
     function ignoreVerifiedIssue(expected) {
       return handleQA(async () => {
         const panel=qaPanel();
-        if (!panel || currentView(doc).jobStatus!=='Accepted') throw Error('Open QA in the accepted Phrase job.');
+        if (!panel) throw Error('Open QA in the Phrase job.');
+        const editor = await readCapabilities();
+        if (!editor.writable) throw Error(editor.reason || 'Phrase does not allow changes in this job.');
         const matching=()=>qaEntries(panel).filter(entry=>entry.issue.id===expected.id && entry.issue.message===expected.message);
         const entries=matching();
         const entry=entries[0];
@@ -1075,10 +1056,12 @@
 
     return {
       identify: () => identity,
-      snapshot: () => {
+      snapshot: async () => {
+        await readCapabilities();
         const view = currentView(doc);
         return snapshot(mounted(view).map(entry => entry.row), view);
       },
+      capabilities: readCapabilities, liveRows, selection, resolveComment,
       scan,
       discover, discoveryProgress: () => discoveryProgress,
       stop: () => { cancelled = true; return {stopped: scanning || discovering || writing || handlingQA}; },

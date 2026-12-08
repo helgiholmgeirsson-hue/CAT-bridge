@@ -1,8 +1,8 @@
 # CAT Bridge data handling
 
-On the Phrase Jobs page, CAT Bridge reads filenames, project labels and the status of listed rows to show available accepted jobs. The list and its reviewed markers stay in the panel session.
+On the Phrase Jobs page, CAT Bridge reads filenames, project labels and the status of listed rows to show the open jobs. The list and its reviewed markers stay in the panel session.
 
-Basic Discovery reads the open Phrase job in the browser. It uses segment text, job metadata, translation memory results, terminology, and context notes. A script in the Phrase editor page reads these through the editor’s own lookups and passes them to the extension; it changes nothing in the job. These findings are held in the side panel for the attached job. Detaching, navigating to another job, or closing the panel clears this session material. CAT Bridge stores discovery preferences and the version of the AI processing terms you accepted in the browser.
+Basic Discovery reads the open Phrase job in the browser. It uses segment text, job metadata, translation memory results, terminology, and context notes. A script in the Phrase editor page reads these through the editor’s own lookups and passes them to the extension; Discovery changes nothing in the job. When you apply or confirm a target, or ask CAT Bridge to resolve a comment, the same script makes that change through the editor’s own functions and verifies it. These findings are held in the side panel for the attached job. Detaching, navigating to another job, or closing the panel clears this session material. CAT Bridge stores discovery preferences and the version of the AI processing terms you accepted in the browser.
 
 Change history stores the target before the first CAT Bridge edit, its segment identity and confirmation state, the text needed to verify a restore, and the reason and supporting excerpts for applied suggestions. These copies stay in the browser and are scoped to the attached job and, for managed builds, the signed-in account. Use **Clear history** to remove them for the current job or clear the extension’s browser data to remove all saved originals.
 

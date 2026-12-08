@@ -71,7 +71,11 @@ async function dispatch(message) {
   if (builtin) {
     switch (message.op) {
       case 'scan': return phrase.scan();
-      case 'discover': return phrase.discover(message.visitSegments !== false);
+      case 'discover': return phrase.discover(message.lookups !== false);
+      case 'capabilities': return phrase.capabilities();
+      case 'liveRows': return phrase.liveRows();
+      case 'selection': return phrase.selection();
+      case 'resolveComment': return phrase.resolveComment(message.threadId);
       case 'discoveryProgress': return phrase.discoveryProgress();
       case 'stopScan': return phrase.stop();
       case 'reveal': return phrase.reveal(message.id, message.position, message.highlight === true);

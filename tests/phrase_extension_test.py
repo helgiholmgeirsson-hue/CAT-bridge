@@ -28,11 +28,38 @@ QA_COMMAND = 'Please check what the editor’s built-in quality checks flag now.
 REVEAL_COMMAND = 'Show me where segment 1 is in the Phrase editor.'
 
 
+NEW_JOB_CALLS = []
+
+
+def new_job_model(system, context):
+    # The acceptance case: a New job without workflow steps, reviewed as a translation job.
+    NEW_JOB_CALLS.append(context)
+    assert context['workflow'] == 'Translation'
+    job = context['jobContext']
+    assert job['status'] == 'New' and job['writable'] is True and job['workflowBasis'] == 'no-steps', job
+    assert [row['id'] for row in context['segments']] == ['1', '2', '3']
+    assert 'Terminology and translation memory' in system and 'translation assignment' in system
+    assert context['catEvidence'][0]['matches'][0] == {
+        'type': 'TB', 'score': 'TB preferred', 'source': 'size guide', 'target': 'størrelsesguide', 'resource': 'Shop terms'}
+    return {'answer': 'Two corrections.', 'proposals': [
+        {'id': '1', 'target': 'Se størrelsesguiden', 'reason': 'Translates the empty target with the preferred term.',
+         'evidence': [{'kind': 'cat', 'excerpt': 'størrelsesguide'}]},
+        {'id': '2', 'target': 'Gratis returnering inden for 30 dage.', 'reason': 'The source says 30 days; the target said 14.',
+         'evidence': [{'kind': 'source', 'excerpt': '30 days'}]},
+    ], 'reviews': [
+        {'id': '1', 'decision': 'edit', 'reason': 'Empty target.'},
+        {'id': '2', 'decision': 'edit', 'reason': 'Wrong number.'},
+        {'id': '3', 'decision': 'keep', 'reason': 'Correct translation.', 'evidence': [{'kind': 'target', 'excerpt': 'Læs mere'}]},
+    ]}
+
+
 def fixture_model(messages, tools):
     system = messages[0]['content']
     request = json.loads(messages[1]['content'])
     context = request['data']
     assert 'CAT Bridge startup brief' in system
+    if context['jobContext'].get('status') == 'New':
+        return new_job_model(system, context)
     assert context['workflow'] == 'MTPE'
     assert context['targetLang'] == 'da-dk'
     assert context['jobContext']['editor'] == 'Phrase'
@@ -99,9 +126,10 @@ def fixture_openai(request, timeout):
     if value.get('type') != 'function_call':
         submitted=json.loads(body['input'][1]['content'])['data']['segments']
         edits={p['id'] for p in value.get('proposals', [])}
-        value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'open',
-                           'reason':'Verified fixture correction.' if row['id'] in edits else 'Requires a translator decision.'}
-                          for row in submitted]
+        if 'reviews' not in value:
+            value['reviews']=[{'id':row['id'],'decision':'edit' if row['id'] in edits else 'open',
+                               'reason':'Verified fixture correction.' if row['id'] in edits else 'Requires a translator decision.'}
+                              for row in submitted]
         value = {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(value)}]}
     return BytesIO(json.dumps({'status': 'completed', 'output': [value]}).encode())
 
@@ -130,6 +158,10 @@ def install_fixture_routes(context, capture=False):
     editor_html = f'''<!doctype html>{appearance}<body><script>{fixture_script}
     const fixture=mountPhraseFixture({{count:7,persist:true,cat:true}});
     mountFixtureQA(fixture.scroller, true);
+    installFixtureBridge(fixture, {{notes: {{1: ['Use the approved Danish wording.']}}, lookups: display => display === 3 ? {{tm: [], tb: []}} : {{
+      tm: [{{score: 1.01, source: 'Example ' + display, target: 'TM target ' + display, memory: 'Practice TM'}}],
+      tb: display === 1 ? [{{source: 'Memory', termBase: 'Practice terms', targets: [{{text: 'Oversættelseshukommelse', preferred: true}}]}}] : [],
+    }}}});
     </script>'''
     shell_html = f'''<!doctype html><title>Practice job</title>
     <iframe src="{EDITOR_URL}" style="width:100%;height:90vh;border:0"></iframe>'''
@@ -149,6 +181,126 @@ def install_fixture_routes(context, capture=False):
         <tr id="jobPart-Done88"><td class="jlc--file-info"><a href="#" class="twe">Finished job</a></td>
         <td class="jobStatus">Completed</td></tr></table>'''))
     context.route('https://editor.memsource.com/**', serve(EDITOR_URL, editor_html))
+
+
+def install_new_job_routes(context):
+    fixture_script = (ROOT / 'tests/phrase_adapter_test.js').read_text(encoding='utf-8')
+    editor_html = f'''<!doctype html><body><script>{fixture_script}
+    const fixture=mountPhraseFixture({{title:'CAT_Bridge_Review_Test_EN-DA-en-da_dk-T.mxliff', chip:null, status:'New', data:[
+      {{source:'View the size guide', target:''}},
+      {{source:'Free returns within 30 days.', target:'Gratis returnering inden for 14 dage.'}},
+      {{source:'Read more', target:'Læs mere'}}]}});
+    installFixtureBridge(fixture, {{status:'NEW', steps:0, lookups: display => display===1
+      ? {{tm:[], tb:[{{source:'size guide', termBase:'Shop terms', targets:[{{text:'størrelsesguide', preferred:true}}]}}]}}
+      : display===3 ? {{tm:[{{score:1.01, source:'Read more', target:'Læs mere', memory:'Shop TM'}}], tb:[]}} : {{tm:[], tb:[]}}}});
+    document.querySelector('#qa-tab button').onclick=()=>{{const panel=document.getElementById('qa-panel');panel.hidden=false;panel.classList.add('active');}};
+    document.getElementById('qa-run-button').onclick=()=>{{const body=document.querySelector('.qa-panel-body');body.textContent='';
+      setTimeout(()=>{{body.innerHTML='<p role="status">No issues found.</p>';}},150);}};
+    </script>'''
+    shell_html = f'''<!doctype html><title>Review test</title>
+    <iframe src="{EDITOR_URL}" style="width:100%;height:90vh;border:0"></iframe>'''
+
+    def serve(url, html):
+        def route_request(route):
+            if route.request.url == url:
+                route.fulfill(content_type='text/html; charset=utf-8', body=html)
+            else:
+                route.abort()
+        return route_request
+
+    context.route('https://cloud.memsource.com/**', serve(JOB_URL, shell_html))
+    context.route('https://editor.memsource.com/**', serve(EDITOR_URL, editor_html))
+
+
+def run_new_job_review(token):
+    # Discovery to exactly two suggestions in a New job without a workflow label, applied one at
+    # a time; a manual correction withdraws a suggestion; chat confirms, resolves and refreshes.
+    with sync_playwright() as playwright, TemporaryDirectory() as temporary:
+        temporary = Path(temporary)
+        extension, extension_id = install_test_extension(temporary)
+        executable = os.getenv('CHROMIUM')
+        options = ({'executable_path': executable, 'headless': False} if executable
+                   else {'channel': 'chromium', 'headless': True})
+        context = playwright.chromium.launch_persistent_context(
+            temporary / 'profile', **options,
+            args=[f'--disable-extensions-except={extension}', f'--load-extension={extension}'],
+        )
+        try:
+            install_new_job_routes(context)
+            panel = context.new_page()
+            panel.goto(f'chrome-extension://{extension_id}/panel.html')
+            panel.evaluate("localStorage.setItem('catbridge.openaiTermsVersion','4')")
+            panel.reload()
+            job = context.new_page()
+            job.goto(JOB_URL)
+            editor = job.frame_locator('iframe')
+            expect(editor.locator('#twe_translation_table')).to_be_visible()
+
+            def panel_click(locator):
+                job.bring_to_front()
+                locator.evaluate('(element) => element.click()')
+
+            def send(text):
+                job.bring_to_front()
+                panel.locator('#message').fill(text)
+                panel_click(panel.locator('#send'))
+
+            panel_click(panel.locator('[data-tab="setup"]'))
+            panel.locator('#token').fill(token)
+            panel_click(panel.locator('#connect'))
+            expect(panel.locator('#backendState')).to_have_text('Connected · API key set')
+            panel_click(panel.locator('#closeTool'))
+            panel_click(panel.locator('#attach'))
+            expect(panel.locator('#status')).to_have_text('Phrase connected')
+            expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
+            expect(panel.locator('#workflow')).to_have_text('Translation · en → da-dk · New')
+            expect(panel.locator('#referencePrompt')).to_be_visible()
+            assert not NEW_JOB_CALLS
+            panel_click(panel.locator('#promptSkip'))
+
+            # Review starts on its own and shows the first suggestion, which can be applied in a New job.
+            expect(panel.locator('#proposalTarget1')).to_have_value('Se størrelsesguiden', timeout=12000)
+            expect(panel.locator('#applySuggestion')).to_be_enabled()
+            expect(panel.locator('.proposal .read-only')).to_have_count(0)
+            why = panel.locator('.proposal details').filter(has=panel.get_by_text('Why', exact=True))
+            panel_click(why.locator('summary'))
+            expect(why).to_contain_text('Phrase termbase “Shop terms” · segment #1')
+            rows = editor.locator('.twe_segment')
+            panel_click(panel.locator('#applySuggestion'))
+            expect(rows.nth(0).locator('.twe_target .te_text_container')).to_have_text('Se størrelsesguiden')
+            expect(rows.nth(0).locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            expect(panel.locator('#proposalTarget2')).to_have_value('Gratis returnering inden for 30 dage.')
+
+            # The translator makes the same correction in Phrase: the outdated suggestion disappears.
+            native = job.frames[1]
+            native.evaluate("fixture.rows[1].target='Gratis returnering inden for 30 dage.'; fixture.populate()")
+            expect(panel.locator('#proposalTarget2')).to_have_count(0, timeout=12000)
+            expect(panel.locator('#questionTitle')).to_have_text('1 target needs no edits. Confirm and run QA?', timeout=12000)
+            assert native.evaluate('fixture.writes') == [1], native.evaluate('fixture.writes')
+            panel_click(panel.get_by_role('button', name='Confirm and run QA', exact=True))
+            expect(rows.nth(2).locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+            expect(panel.locator('#runSummary h2')).to_have_text('Needs review', timeout=12000)
+            expect(panel.locator('#runSummary')).to_contain_text('1 unconfirmed segment.')
+
+            send('Confirm segment 2')
+            expect(panel.locator('#messages')).to_contain_text('Verified 1 of 1 segment confirmations.', timeout=12000)
+            expect(rows.nth(1).locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
+
+            native.evaluate("fixture.threads.push({threadId:'t1', display:3, state:'unresolved', text:'Please check the CTA.'}); fixture.activate(3)")
+            send('Resolve this')
+            expect(panel.locator('#messages')).to_contain_text('Resolved the comment on segment #3.', timeout=12000)
+            assert native.evaluate('fixture.threads[0].state') == 'resolved'
+
+            send('Refresh Discovery')
+            expect(panel.locator('#event')).to_have_text('Discovery refreshed.', timeout=12000)
+            panel_click(panel.locator('#qaTask'))
+            expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review', timeout=12000)
+            expect(editor.locator('#job-status-button')).to_have_text('New')
+            assert len(NEW_JOB_CALLS) == 1, len(NEW_JOB_CALLS)
+            print('New-job review passed: automatic Review, two suggestions, a withdrawn suggestion after a manual edit, '
+                  'chat confirmation, comment resolution, refresh and QA, with the job left New.')
+        finally:
+            context.close()
 
 
 def install_test_extension(directory):
@@ -285,7 +437,8 @@ def run_in_chromium(token):
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             panel_click(panel.locator('#changeHistory > summary'))
             panel_click(panel.get_by_role('button', name='Restore original', exact=True))
-            expect(panel.locator('#event')).to_have_text('Restored the original target and confirmation state for #1.')
+            expect(panel.locator('#event')).to_contain_text('Restored #1 to “Præcis luft')
+            expect(panel.locator('#event')).to_contain_text('(not confirmed). Phrase may keep the confirmed version')
             assert first.locator('.twe_target .te_text_container').text_content() == ORIGINAL_TARGET
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
 
@@ -349,7 +502,7 @@ def run_in_chromium(token):
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
                         .get_by_role('button', name='Restore original'))
-            expect(panel.locator('#event')).to_contain_text('Restored the original target and confirmation state for #7.')
+            expect(panel.locator('#event')).to_contain_text('Restored #7 to an empty target (not confirmed).')
             expect(seventh.locator('.twe_target .te_text_container')).to_be_empty()
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
             panel_click(panel.locator('#editOptions summary'))
@@ -428,7 +581,13 @@ def run_in_chromium(token):
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             panel_click(panel.locator('#confirmAppliedEdits'))
             panel_click(panel.get_by_role('button', name='Confirm segments', exact=True))
+            # Segment 7 repeats segment 1 with different, confirmed wording: CAT Bridge asks first.
+            expect(panel.locator('#questionTitle')).to_have_text('Confirm over different wording in a repetition?')
+            expect(panel.locator('#questionDetail')).to_contain_text('confirmed #7 (“Original B.”)')
+            assert seventh.locator('.twe_target .te_text_container').text_content() == 'Original B.'
+            panel_click(panel.get_by_role('button', name='Confirm anyway', exact=True))
             expect(panel.locator('#event')).to_contain_text('Verified 1 of 1 segment confirmations',timeout=12000)
+            expect(panel.locator('#event')).to_contain_text('Phrase also updated repetition #7.')
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Reviewed text.')
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed')
             expect(panel.locator('#changeHistory')).to_contain_text('repetition of #1')
@@ -440,7 +599,7 @@ def run_in_chromium(token):
             expect(panel.locator('#questionTitle')).to_have_text('Restore over later changes?')
             expect(panel.locator('#questionDetail')).to_contain_text('Translator’s later edit.')
             panel_click(panel.locator('#questionChoices').get_by_role('button',name='Restore original'))
-            expect(panel.locator('#event')).to_contain_text('Restored the original target and confirmation state for #1, #7.',timeout=12000)
+            expect(panel.locator('#event')).to_contain_text('Restored #1 to “Original A.” (not confirmed), #7 to “Original B.” (confirmed).',timeout=12000)
             expect(first.locator('.twe_target .te_text_container')).to_have_text('Original A.')
             expect(seventh.locator('.twe_target .te_text_container')).to_have_text('Original B.')
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Not confirmed')
@@ -482,6 +641,7 @@ def verify_phrase_extension():
             thread.start()
             try:
                 run_in_chromium(server.TOKEN)
+                run_new_job_review(server.TOKEN)
             finally:
                 backend.shutdown()
                 thread.join()

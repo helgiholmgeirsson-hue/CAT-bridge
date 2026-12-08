@@ -1,9 +1,13 @@
 // Reusable editor fixture with invented segments and formatting markers.
-function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, jobTotal=count}={}) {
-  document.title = 'Winter shop-en-da_dk-MTP.mxliff - CAT web editor';
+function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, jobTotal=count,
+  title='Winter shop-en-da_dk-MTP.mxliff', chip='MT Post-Editing', status='Accepted', data=null}={}) {
+  // `data` replaces the invented rows with plain ones and turns off the special rows below.
+  const special = !data;
+  if (data) count = jobTotal = data.length;
+  document.title = title + ' - CAT web editor';
   document.body.innerHTML = `
-    <header id="navbar-header-container"><div class="wf-chip">MT Post-Editing</div></header>
-    <button id="job-status-button">Accepted</button>
+    <header id="navbar-header-container">${chip ? `<div class="wf-chip">${chip}</div>` : ''}</header>
+    <button id="job-status-button">${status}</button>
     <div id="status-bar-segments"></div>
     <input id="filter-text-source" placeholder="Filter source (en)"><input id="filter-text-target" placeholder="Filter target (da-dk)">
     <div role="table" id="twe_translation_table" aria-rowcount="${count}">
@@ -41,7 +45,12 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
   rows[7].partialSelection = true;
   rows[8].ignorePaste = true;
   rows[9].trimPaste = true;
+  if (data) rows.splice(0, rows.length, ...data.map(row => ({...row})));
   rows.length=count;
+  const isConfirmed = index => Boolean(rows[index]?.confirmed || (special && index === 4));
+  const isLocked = index => special && index === 3;
+  const threads = [];
+  const writes = [];
   const storageKey='catbridge-test-job';
   if (persist) {
     const saved=JSON.parse(localStorage.getItem(storageKey)??'null');
@@ -92,7 +101,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
     }, 255);
   }
   function populate() {
-    const confirmedCount=rows.filter((row,index)=>row.confirmed||index===4).length;
+    const confirmedCount=rows.filter((row,index)=>isConfirmed(index)).length;
     segmentStatus.setAttribute('aria-label',`Confirmed ${confirmedCount} segments out of ${jobTotal}`);
     const first = Math.max(0, Math.floor(scroller.scrollTop / 30) - 2);
     const nodes = [];
@@ -104,9 +113,9 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
       el.style.cssText = 'height:30px;width:100%;display:grid;align-items:center;grid-template-columns:30px 1fr 1fr 20px 20px;position:absolute;top:' + (index * 30) + 'px';
       el.innerHTML = `<span class="twe_position">${index+1}</span>
         <div class="text-area-source-container"><div class="te_text_container"></div></div>
-        <div class="twe_target ${index===1?'read-only':''}"><div class="te_text_container" style="min-height:20px;white-space:pre-wrap"></div><input class="twe-main-input" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></div>
-        <span class="lock_icon" aria-label="${index===3?'Locked':index===5?'Unknown':'Unlocked'}"></span>
-        <div class="twe_confirm_icon"><button aria-label="${index===4||rows[index].confirmed?'Confirmed':'Not confirmed'}"></button></div>`;
+        <div class="twe_target ${special&&index===1?'read-only':''}"><div class="te_text_container" style="min-height:20px;white-space:pre-wrap"></div><input class="twe-main-input" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></div>
+        <span class="lock_icon" aria-label="${isLocked(index)?'Locked':special&&index===5?'Unknown':'Unlocked'}"></span>
+        <div class="twe_confirm_icon"><button aria-label="${isConfirmed(index)?'Confirmed':'Not confirmed'}"></button></div>`;
       const source = el.querySelector('.text-area-source-container .te_text_container');
       const target = el.querySelector('.twe_target .te_text_container');
       const input = el.querySelector('input.twe-main-input');
@@ -204,7 +213,7 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         target.addEventListener('mousedown',event=>{event.stopImmediatePropagation();target.focus();},true);
         target.addEventListener('input',()=>{rows[index].target=target.querySelector('.te_txt').textContent;});
       }
-      if (index === 2) {
+      if (special && index === 2) {
         source.innerHTML = `<span class="te_tag te_tag_open" data-tag-id="1" data-tag-content="{1&gt;" data-tag-type="Font" title='Type: Font Content: &lt;Font html:Color="#FF0000"&gt;'>1<span>private label</span></span><span class="te_txt">Save up to </span><span class="te_tag te_tag_close" data-tag-id="1" data-tag-content="&lt;1}">1</span><span class="te_txt">50% today.</span>`;
       }
       nodes.push(el);
@@ -221,11 +230,119 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
   });
   populate();
   return {
-    canvas, scroller, rows, pastes, blurs, confirmations, populate,
+    canvas, scroller, rows, pastes, blurs, confirmations, populate, save, isConfirmed, isLocked, threads, writes,
+    activeDisplay: () => activeSource === null ? null : activeSource + 1,
+    activate(display) { activeSource = display - 1; populate(); },
     select(positions) { editorSelection=new Set(positions); populate(); },
     get catRequests() { return catRequest; },
     get statusClicks() { return statusClicks; },
   };
+}
+
+// Stands in for phrase-state.js in the extension tests: Phrase's state is the fixture rows. Reads
+// and writes follow the bridge protocol, including the checks the adapter makes before writing.
+function installFixtureBridge(fixture, {readOnly = false, status = 'ACCEPTED', steps = null, notes = {},
+  lookups = display => ({tm: [{score: 1.01, source: 'Example ' + display, target: 'TM target ' + display, memory: 'Practice TM'}], tb: []})} = {}) {
+  window.__catBridgeStateLoaded = true; // keep the extension's own bridge out of the fixture
+  const norm = value => String(value ?? '').replace(/[\s\u00a0\u202f]+/g, ' ').trim();
+  const fail = (code, message) => Object.assign(Error(message), {code});
+  const segment = display => {
+    const row = fixture.rows[display - 1];
+    if (!row) throw fail('NO_SEGMENT', 'Segment not found: ' + display);
+    return row;
+  };
+  const guard = (display, source, expected) => {
+    if (readOnly) throw fail('READ_ONLY', 'Phrase opened this job read-only.');
+    const row = segment(display);
+    if (fixture.isLocked(display - 1)) throw fail('LOCKED', 'Segment is locked.');
+    if (source != null && norm(row.source) !== norm(source)) throw fail('WRONG_SEGMENT', 'The segment source in Phrase differs from the reviewed source.');
+    if (expected != null && row.target !== expected) throw fail('CONFLICT', 'Target changed in Phrase since it was reviewed.');
+    return row;
+  };
+  const state = () => fixture.rows.map((row, index) => ({target: row.target, confirmed: fixture.isConfirmed(index)}));
+  const methods = {
+    health: () => ({ok: true}),
+    capabilities: () => ({readOnly, jobStatus: status, workflowSteps: steps, unsaved: 0,
+      repetitions: {propagate: true, confirm: true, toLocked: false}}),
+    lookups: ({displays}) => ({segments: displays.map(display => ({display, plainSource: segment(display).source,
+      notes: notes[display] || [], ...lookups(display)}))}),
+    rows: () => fixture.rows.map((row, index) => ({display: index + 1, source: row.source, target: row.target,
+      confirmed: fixture.isConfirmed(index), locked: fixture.isLocked(index)})),
+    saved: () => ({unsaved: 0}),
+    selection: () => ({active: fixture.activeDisplay(), unsaved: 0,
+      threads: fixture.threads.filter(thread => thread.display === fixture.activeDisplay() && thread.state !== 'resolved')}),
+    applyPlain: ({display, source, expected, target}) => {
+      const row = guard(display, source, expected);
+      if (row.target === target) return {display, changed: false, saved: false, target, affected: [], unexpected: []};
+      row.target = target;
+      fixture.writes.push(display);
+      fixture.save();
+      fixture.populate();
+      return {display, changed: true, saved: true, prefilled: false, target, affected: [display], unexpected: []};
+    },
+    confirm: ({display, source, expected, confirmed}) => {
+      const row = guard(display, source, expected);
+      const before = state();
+      row.confirmed = confirmed === true;
+      if (row.confirmed && Number.isInteger(row.repeatTo)) {
+        const repeated = fixture.rows[row.repeatTo];
+        repeated.target = row.target;
+        repeated.confirmed = true;
+      }
+      fixture.confirmations.push({id: display, selected: [display], via: 'state'});
+      fixture.save();
+      fixture.populate();
+      const after = state();
+      const changed = after.map((now, index) => ({display: index + 1, textChanged: now.target !== before[index].target,
+        levelChanged: now.confirmed !== before[index].confirmed})).filter(item => item.textChanged || item.levelChanged);
+      const others = changed.filter(item => item.display !== display);
+      return {display, confirmed: fixture.isConfirmed(display - 1), changed,
+        propagated: others.filter(item => item.textChanged).map(item => item.display),
+        alsoConfirmed: others.filter(item => item.levelChanged).map(item => item.display)};
+    },
+    resolveComment: ({threadId}) => {
+      const thread = fixture.threads.find(item => item.threadId === threadId);
+      if (!thread) throw Error('That comment thread is not part of this job.');
+      thread.state = 'resolved';
+      return {threadId, display: thread.display, state: 'resolved'};
+    },
+  };
+  window.addEventListener('message', event => {
+    const data = event.data;
+    if (event.source !== window || data?.catBridgeState !== 'request') return;
+    const reply = payload => window.postMessage({catBridgeState: 'response', id: data.id, ...payload}, '*');
+    const run = methods[data.method];
+    if (!run) return reply({ok: false, error: 'Unsupported in this fixture.'});
+    Promise.resolve().then(() => run(data.args || {})).then(value => reply({ok: true, value}),
+      error => reply({ok: false, error: error.message, code: error.code || null}));
+  });
+  document.documentElement.dataset.catBridgeState = 'ready';
+}
+
+// A minimal stand-in for phrase-state.js: answers the bridge protocol from the fixture rows.
+function installStateBridge(fixture, {disagree = () => false, delay = 0, writable = true, onRequest = () => {}} = {}) {
+  const calls = [];
+  const answer = event => {
+    const data = event.data;
+    if (event.source !== window || data?.catBridgeState !== 'request') return;
+    calls.push(data.method);
+    onRequest(data.method);
+    const reply = value => setTimeout(() => window.postMessage({catBridgeState: 'response', id: data.id, ok: true, value}, '*'), delay);
+    if (data.method === 'health') return reply({ok: true});
+    if (data.method === 'capabilities') return reply({readOnly: !writable, jobStatus: 'NEW', workflowSteps: 0, unsaved: 0,
+      repetitions: {propagate: true, confirm: true, toLocked: false}});
+    if (data.method === 'lookups') return reply({segments: data.args.displays.map(display => ({
+      display, notes: display === 1 ? ['Client note.'] : [],
+      plainSource: disagree(display) ? 'Another source' : fixture.rows[display - 1].source,
+      tm: display === 2 ? [{score: 0.8, source: 'Older source', target: 'Fuzzy from state', memory: 'Client TM'},
+        {score: 1.01, source: 'Same', target: 'TM from state', memory: 'Client TM'}] : [],
+      tb: display === 3 ? [{source: 'premium', termBase: 'Client terms', targets: [{text: 'premium', forbidden: true, preferred: false, note: 'Do not use.'}]}] : [],
+    }))});
+    window.postMessage({catBridgeState: 'response', id: data.id, ok: false, error: 'Unsupported in this fixture.'}, '*');
+  };
+  window.addEventListener('message', answer);
+  document.documentElement.dataset.catBridgeState = 'ready';
+  return {calls, remove() { window.removeEventListener('message', answer); delete document.documentElement.dataset.catBridgeState; }};
 }
 
 async function testPhraseDiscovery() {
@@ -241,73 +358,64 @@ async function testPhraseDiscovery() {
   document.getElementById('context-note-tab').focus();
   const requests = fixture.catRequests;
   const passive = await adapter.discover(false);
-  if (passive.read !== 13 || passive.checked > 1 || passive.complete || fixture.catRequests !== requests) {
-    throw Error('Editor-only row scanning must never open another segment or claim unchecked terminology.');
+  if (passive.read !== 13 || passive.checked || passive.complete || !passive.reason.includes('lookups are off')) {
+    throw Error('Discovery with lookups off reads the rows and claims no terminology: ' + JSON.stringify(passive));
   }
-  const result = await adapter.discover();
-  if (!result.complete || result.checked !== 13 || result.records[12]?.matches[0]?.target !== 'TM target 13') {
-    throw Error('Discovery must read and match rows past the viewport: ' + JSON.stringify(result));
+  // Without Phrase's state, Discovery reads the rows and says so. It never opens a segment.
+  const plain = await adapter.discover();
+  if (plain.read !== 13 || plain.checked || plain.complete || plain.records.length || !plain.reason.includes('not available')) {
+    throw Error('Discovery must not fall back to selecting rows: ' + JSON.stringify(plain));
   }
-  const [first, second, empty] = result.records;
-  if (first.matches[0]?.score !== '101' || first.matches[1]?.type !== 'TB'
-    || first.note !== 'Use the approved Danish wording.' || second.matches[0]?.target !== 'TM target 2'
-    || !empty.checked || empty.matches.length) throw Error('Associate delayed matches and context notes with the correct segment.');
-  if (JSON.stringify(fixture.rows) !== before || fixture.pastes.length || fixture.blurs.length
+  if (fixture.catRequests !== requests || JSON.stringify(fixture.rows) !== before || fixture.pastes.length || fixture.blurs.length
     || fixture.confirmations.length || fixture.statusClicks || fixture.scroller.scrollTop !== 0
     || document.getElementById('in-ctx-preview-tab').getAttribute('aria-selected') !== 'true') {
-    throw Error('Discovery must preserve content, status, scroll and preview.');
+    throw Error('Discovery must preserve content, selection, status, scroll and preview.');
   }
 
-  mountPhraseFixture({count: 4, cat: true, staleAt: 2, jobTotal: 7});
+  mountPhraseFixture({count: 4, cat: true, jobTotal: 7});
   document.getElementById('job-status-button').textContent = 'Completed';
-  const readOnly = CATPhrase.openDocument(document, url);
-  const partial = await readOnly.discover();
-  if (partial.complete || partial.total !== 7 || partial.read !== 4 || partial.checked !== 3
-    || partial.records[1]?.checked || partial.records[1]?.matches.length
+  const filtered = CATPhrase.openDocument(document, url);
+  const partial = await filtered.discover();
+  if (partial.complete || partial.total !== 7 || partial.read !== 4 || !partial.reason.includes('covers part of the job')
     || document.getElementById('job-status-button').textContent !== 'Completed') {
-    throw Error('A read-only, filtered job must report incomplete coverage and exclude stale matches: ' + JSON.stringify(partial));
+    throw Error('A filtered job must report incomplete coverage: ' + JSON.stringify(partial));
   }
-  const pending = readOnly.discover();
-  setTimeout(() => readOnly.stop(), 120);
-  const stopped = await pending;
-  if (stopped.complete || stopped.reason !== 'Discovery stopped.') throw Error('Stop must cancel in-flight match collection.');
 
   // With the state bridge, TM, termbase and notes come from Phrase's own state without selecting rows.
   const bridged = mountPhraseFixture({count: 5, cat: true});
-  let disagree = false;
-  const answer = event => {
-    const data = event.data;
-    if (event.source !== window || data?.catBridgeState !== 'request') return;
-    const reply = value => window.postMessage({catBridgeState: 'response', id: data.id, ok: true, value}, '*');
-    if (data.method === 'health') return reply({ok: true});
-    reply({segments: data.args.displays.map(display => ({
-      display, notes: display === 1 ? ['Client note.'] : [],
-      plainSource: disagree && display === 2 ? 'Another source' : bridged.rows[display - 1].source,
-      tm: display === 2 ? [{score: 0.8, source: 'Older source', target: 'Fuzzy from state'}, {score: 1.01, source: 'Same', target: 'TM from state'}] : [],
-      tb: display === 3 ? [{source: 'premium', targets: [{text: 'premium', forbidden: true, preferred: false, note: 'Do not use.'}]}] : [],
-    }))});
-  };
-  window.addEventListener('message', answer);
-  document.documentElement.dataset.catBridgeState = 'ready';
+  let disagreeAt = 0;
+  const bridge = installStateBridge(bridged, {disagree: display => display === disagreeAt});
   try {
     const selections = bridged.catRequests;
     const viaState = await CATPhrase.openDocument(document, url).discover();
     const [note, memory, term] = viaState.records;
     if (!viaState.complete || viaState.checked !== 5 || bridged.catRequests !== selections
       || memory.matches[0]?.target !== 'TM from state' || memory.matches[0]?.score !== '101' || memory.matches[1]?.score !== '80'
-      || term.matches[0]?.type !== 'TB' || term.matches[0]?.score !== 'TB forbidden · Do not use.' || note.note !== 'Client note.') {
+      || memory.matches[0]?.resource !== 'Client TM' || term.matches[0]?.resource !== 'Client terms'
+      || term.matches[0]?.type !== 'TB' || term.matches[0]?.score !== 'TB forbidden · Do not use.' || note.note !== 'Client note.'
+      || viaState.snapshot.editor?.writable !== true || viaState.snapshot.workflow !== 'MTPE') {
       throw Error('Discovery must use the state bridge without selecting rows: ' + JSON.stringify(viaState));
     }
-    disagree = true;
-    const fallback = await CATPhrase.openDocument(document, url).discover();
-    if (!fallback.complete || bridged.catRequests === selections) {
-      throw Error('A state bridge that disagrees with the editor rows must fall back to reading the CAT pane.');
+    disagreeAt = 2;
+    const mismatch = await CATPhrase.openDocument(document, url).discover();
+    if (mismatch.complete || mismatch.checked !== 4 || mismatch.records[1].checked || mismatch.records[1].matches.length
+      || bridged.catRequests !== selections || !mismatch.reason.includes('4 of 5')) {
+      throw Error('A segment the bridge cannot match stays unchecked, without falling back to clicks: ' + JSON.stringify(mismatch));
     }
   } finally {
-    window.removeEventListener('message', answer);
-    delete document.documentElement.dataset.catBridgeState;
+    bridge.remove();
   }
-  return 'Phrase Discovery passed: read-only selection, delayed matches, stale results, scope, cancellation and state-bridge lookups.';
+  const slow = mountPhraseFixture({count: 5, cat: true});
+  let reader = null;
+  const delayed = installStateBridge(slow, {delay: 50, onRequest: method => { if (method === 'lookups') reader.stop(); }});
+  try {
+    reader = CATPhrase.openDocument(document, url);
+    const stopped = await reader.discover();
+    if (stopped.complete || stopped.reason !== 'Discovery stopped.') throw Error('Stop must cancel the lookups: ' + JSON.stringify(stopped));
+  } finally {
+    delayed.remove();
+  }
+  return 'Phrase Discovery passed: no row selection, no click fallback, scope, cancellation and state-bridge lookups with resource names.';
 }
 
 function mountFixtureQA(scroller, editableWarning = false) {
@@ -359,16 +467,17 @@ async function testPhraseAdapter() {
   const fixture=mountPhraseFixture();
   const {scroller,rows,pastes,blurs,confirmations,populate}=fixture;
   const adapter = CATPhrase.openDocument(document, jobURL);
-  const mounted = adapter.snapshot();
+  const mounted = await adapter.snapshot();
   check(mounted.workflow === 'MTPE' && mounted.workflowLabel === 'MT Post-Editing'
     && mounted.sourceLang === 'en' && mounted.targetLang === 'da-dk', 'Read native Phrase metadata');
   const workflowLabel = document.querySelector('.wf-chip');
   workflowLabel.textContent = 'Translation';
   document.querySelector('#filter-text-target').placeholder = 'Filter target (de-de)';
-  check(adapter.snapshot().workflow === 'Translation' && adapter.snapshot().targetLang === 'de-de',
+  const relabelled = await adapter.snapshot();
+  check(relabelled.workflow === 'Translation' && relabelled.targetLang === 'de-de',
     'Use the displayed workflow and language instead of the filename');
   workflowLabel.textContent = 'Custom QA step';
-  check(adapter.snapshot().workflow === 'Unknown', 'Avoid guessing an unknown workflow from the file name');
+  check((await adapter.snapshot()).workflow === 'Unknown', 'Avoid guessing an unknown workflow from the file name');
   workflowLabel.textContent = 'MT Post-Editing';
   document.querySelector('#filter-text-target').placeholder = 'Filter target (da-dk)';
   check(mounted.coverage === 'mounted' && mounted.segments.length < 95, 'Distinguish mounted rows');
@@ -398,16 +507,16 @@ async function testPhraseAdapter() {
     }));
   check((await adapter.applyTarget(first, draft)).target === draft
     && pastes.filter(n=>n===1).length===1, 'Avoid reapplying a verified replacement');
-  const row = id => adapter.snapshot().segments.find(segment => segment.id === String(id));
-  const blank = row(7);
+  const row = async id => (await adapter.snapshot()).segments.find(segment => segment.id === String(id));
+  const blank = await row(7);
   check((await adapter.applyTarget(blank, 'Første måltekst')).target === 'Første måltekst', 'Fill a blank target');
-  await reject(() => adapter.applyTarget(row(8), draft), 'Reject an incomplete selection');
+  await reject(async () => adapter.applyTarget(await row(8), draft), 'Reject an incomplete selection');
   check(!pastes.includes(8), 'Incomplete selection skips paste entirely');
-  await reject(() => adapter.applyTarget(row(9), draft), 'Report an edit ignored by Phrase');
+  await reject(async () => adapter.applyTarget(await row(9), draft), 'Report an edit ignored by Phrase');
   check(rows[8].target === 'Eksempel 9', 'An ignored edit preserves the original text');
-  await reject(() => adapter.applyTarget(row(10), draft), 'Report a read-back mismatch');
+  await reject(async () => adapter.applyTarget(await row(10), draft), 'Report a read-back mismatch');
   check(rows[9].target !== draft, 'Do not count a normalized target as verified');
-  const pendingEdit = adapter.applyTarget(row(11), 'This must not be applied.');
+  const pendingEdit = adapter.applyTarget(await row(11), 'This must not be applied.');
   adapter.stop();
   await reject(() => pendingEdit, 'Cancel an edit before dispatching input');
   check(!pastes.includes(11), 'Cancelled edit skips paste entirely');
@@ -431,10 +540,10 @@ async function testPhraseAdapter() {
   scroller.scrollTop = 0;
   rows[10].target = '';
   fixture.select([0,3]);
-  const toConfirm = row(1);
+  const toConfirm = await row(1);
   await reject(() => adapter.confirmSegment({...toConfirm,target:'Out of date'}), 'Reject an outdated target before clicking Confirm');
   for (const id of [2,4,5,6,11]) {
-    await reject(() => adapter.confirmSegment(row(id)), 'Reject an unavailable confirmation for #' + id);
+    await reject(async () => adapter.confirmSegment(await row(id)), 'Reject an unavailable confirmation for #' + id);
   }
   document.getElementById('job-status-button').textContent = 'Completed';
   await reject(() => adapter.confirmSegment(toConfirm), 'Reject confirmation in a completed job');
@@ -461,17 +570,18 @@ async function testPhraseAdapter() {
     if (navigatorPlatform) Object.defineProperty(navigator,'platform',navigatorPlatform);
     else delete navigator.platform;
   }
-  check(!row(1).confirmed && row(1).target===draft, 'A stopped restore leaves the verified draft text in Phrase');
-  const restored=await adapter.restoreTarget(row(1),first.target,false);
+  const afterStop=await row(1);
+  check(!afterStop.confirmed && afterStop.target===draft, 'A stopped restore leaves the verified draft text in Phrase');
+  const restored=await adapter.restoreTarget(afterStop,first.target,false);
   check(!restored.confirmed && restored.target===first.target, 'Retry restores the original exactly');
-  const confirmedTagged = await adapter.confirmSegment(row(3));
+  const confirmedTagged = await adapter.confirmSegment(await row(3));
   check(confirmedTagged.confirmed && confirmedTagged.sourceTags.length===2, 'Confirm a reviewed segment while preserving its tags');
   rows[7].rejectSelection = true;
   fixture.select([6,7]);
-  await reject(() => adapter.confirmSegment(row(8)), 'Reject a native multi-selection that did not collapse');
+  await reject(async () => adapter.confirmSegment(await row(8)), 'Reject a native multi-selection that did not collapse');
   check(confirmations.length===2, 'Never click Confirm while multiple editor rows are selected');
   rows[8].hideAfterConfirmation = true;
-  await reject(() => adapter.confirmSegment(row(9)), 'Report confirmation if the row disappears from a filter');
+  await reject(async () => adapter.confirmSegment(await row(9)), 'Report confirmation if the row disappears from a filter');
   check(confirmations[confirmations.length-1]?.id===9 && rows[8].confirmed, 'A hidden row receives one confirmation click');
   document.getElementById('twe_translation_table').setAttribute('aria-rowcount','95');
   populate();
@@ -500,7 +610,7 @@ async function testPhraseAdapter() {
   rows[10].target='Keep the client’s original tone and '+('every supporting word '.repeat(16))+'intact.';
   rows[10].source='Preserve the complete text.';
   populate();
-  const tagged=row(11);
+  const tagged=await row(11);
   const updated=await adapter.applyTarget(tagged,tagged.target.replace('original','approved'));
   check(updated.target===tagged.target.replace('original','approved') && updated.targetTags.length===2
     && updated.targetTags[1].offset===updated.target.length,'Edit a long tagged target and read back its complete text and tag positions');
