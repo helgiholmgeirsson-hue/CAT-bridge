@@ -317,7 +317,7 @@
     let discoveryProgress = null;
     let anchors = new Map();
     let anchorSignature = null;
-    let highlightSheet=null, revealRequest=null;
+    let highlightSheet=null, revealRequest=null, markedWarning=null;
     function snapshot(rows, view, coverage = 'mounted', reason = '') {
       const meta = view.meta;
       return {
@@ -508,11 +508,34 @@
     function clearReveal(id) {
       if (revealRequest?.id===String(id)) revealRequest=null;
       const scroll=doc.getElementById('translation-table-virtual-scroll');
-      if (scroll?.dataset.catBridgeReview===String(id)) delete scroll.dataset.catBridgeReview;
+      if (scroll?.dataset.catBridgeReview===String(id)) {
+        delete scroll.dataset.catBridgeReview;
+        markWarning(null);
+      }
       return true;
     }
 
-    function highlightRow(entry,view) {
+    function markWarning(expected) {
+      markedWarning?.removeAttribute('data-cat-bridge-warning');
+      markedWarning=null;
+      const panel=expected && qaPanel();
+      if (!panel) return;
+      const matches=qaEntries(panel).filter(({issue})=>issue.id===expected.id &&
+        issue.message===expected.message && issue.ignored===expected.ignored);
+      const match=matches.length===1 ? matches[0] : matches.find(({issue})=>issue.index===expected.index);
+      if (!match) return;
+      markedWarning=match.row;
+      markedWarning.setAttribute('data-cat-bridge-warning','');
+      for (let box=markedWarning.parentElement;box && panel.contains(box);box=box.parentElement) {
+        if (box.scrollHeight<=box.clientHeight || !/auto|scroll/.test(doc.defaultView.getComputedStyle(box).overflowY)) continue;
+        const row=markedWarning.getBoundingClientRect(), viewport=box.getBoundingClientRect();
+        if (row.top<viewport.top) box.scrollTop+=row.top-viewport.top;
+        else if (row.bottom>viewport.bottom) box.scrollTop+=row.bottom-viewport.bottom;
+        break;
+      }
+    }
+
+    function highlightRow(entry,view,warning) {
       // The rule follows a verified position across virtualised DOM replacements. It never selects an editor input.
       if (!highlightSheet) {
         highlightSheet=new doc.defaultView.CSSStyleSheet();
@@ -522,10 +545,11 @@
       view.scroll.dataset.catBridgeReview=id;
       const row='#translation-table-virtual-scroll[data-cat-bridge-review="'+id+'"] .twe_segment[data-position="'+position+'"]';
       highlightSheet.replaceSync(row+' { box-shadow:inset 3px 0 #3386c5; } '+row+' .text-area-source-container, '+row+
-        ' .twe_target { outline:2px solid #6aa9d7; outline-offset:-2px; }');
+        ' .twe_target, #qa-results-table tr[data-cat-bridge-warning] .type-column { outline:2px solid #6aa9d7; outline-offset:-2px; }');
+      markWarning(warning?.id===id ? warning : null);
     }
 
-    async function reveal(id, position, highlight = false, expectedView) {
+    async function reveal(id, position, highlight = false, expectedView, warning) {
       if (scanning || discovering || writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
       if (!highlight) {
         const entry=await locateSegment(id,position);
@@ -572,7 +596,7 @@
       if (!cellsVisible(entry,view)) throw Error('Phrase could not show the source and target. Open the editor and try again.');
       anchors.set(request.id,view.scroll.scrollTop);
       anchorSignature=view.signature;
-      highlightRow(entry,view);
+      highlightRow(entry,view,warning);
       return native || (nativeCommand ? {...entry.row,readOnly:null} : entry.row);
     }
 

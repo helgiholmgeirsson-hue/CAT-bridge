@@ -128,7 +128,7 @@ function updateWorkSurface() {
   $('continueReview').disabled=$('promptAdd').disabled=$('promptSkip').disabled=busy;
   document.querySelector('[data-tab="discovery"]').hidden=!snap?.nativePhrase;
   document.querySelector('[data-tab="segments"]').hidden=!snap;
-  $('openHistory').hidden=!$('changeHistory') || Boolean(question || referencePrompt);
+  $('openHistory').hidden=!$('changeHistory');
   renderActivity();
 }
 function jobPreferenceKey(name) {
@@ -229,6 +229,7 @@ function invalidate() {
   reviewRun=null;
   $('editOptions').open=false;
   clearProposals();
+  $('reviewHistory').replaceChildren();
   historyExpanded=false;
   report=null;
   discovery=null;
@@ -772,7 +773,7 @@ async function refreshSuggestions() {
   if (!snap?.nativePhrase) return;
   const attached=tab, version=revision, view=snap.viewSignature, previous=reviewRun;
   const current=()=>tab===attached && revision===version;
-  const scope=previous ? previous.selectedScope : new Set(proposals.map(edit=>edit.id));
+  const scope=previous ? previous.instructionScope || previous.selectedScope : new Set(proposals.map(edit=>edit.id));
   const qa=Boolean(previous?.baseline || proposals.some(edit=>edit.qaReview));
   const instruction=previous?.instruction || (qa?'Review the current Phrase QA findings.':previewTask().instruction);
   event('Refreshing suggestions from Phrase…');
@@ -1299,12 +1300,14 @@ async function restoreOriginal(key) {
     for (const item of records) {
       const original=item.record.original;
       localStorage.removeItem(item.key);
+      decisionCache.delete(original.id);
       appliedTargets.delete(original.id);
       selectedProposals.delete(original.id);
       proposals=proposals.filter(edit=>edit.id!==original.id);
       snap.segments=snap.segments.map(row=>row.id===original.id?original:row);
     }
     reviewRun=null;
+    setQuestion(null);
     render();
     event('Restored the original target and confirmation state for '+records.map(item=>'#'+item.record.original.id).join(', ')+'.');
   });
@@ -1410,7 +1413,7 @@ $('repetitionMode').onchange=()=>{
 function showProposals() {
   const root=$('proposals');
   const changes=renderChangeHistory();
-  $('openHistory').hidden=!changes || Boolean(question || referencePrompt);
+  $('reviewHistory').replaceChildren(...(changes ? [changes] : []));
   root.replaceChildren();
   renderTasks();
   if (snap?.nativePhrase && (proposals.length || reviewRun?.needsRefresh)) {
@@ -1435,7 +1438,6 @@ function showProposals() {
   if (!proposals.length) {
     if (!question?.segment && !question?.qaEdit) clearSuggestionHighlight();
     root.append(extra);
-    if (changes) root.append(changes);
     return;
   }
   $('linguistIntro').hidden=true;
@@ -1477,7 +1479,6 @@ function showProposals() {
   const visible=viewAllProposals?cards:[cards[proposalIndex]];
   for (const edit of visible) root.append(renderProposal(edit,updateBatch,cards.length));
   root.append(views,extra);
-  if (changes) root.append(changes);
   updateBatch();
   if (!busy) queueMicrotask(revealCurrentSuggestion);
 }
@@ -1674,7 +1675,7 @@ function followSuggestion(edit) {
       if (previous) await previous;
       if (!relevant()) return;
       timer=setTimeout(()=>{if (relevant()) {locatingSegment=edit;renderActivity();}},180);
-      const row=await rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true,viewSignature:view});
+      const row=await rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true,viewSignature:view,qaIssue:edit.qaIssue});
       if (!relevant()) return;
       if (!C.same(edit.before,row)) throw Error('This segment changed in Phrase. Refresh suggestions before applying.');
       verifiedSuggestion=edit;

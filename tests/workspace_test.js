@@ -322,12 +322,22 @@ async function testManagedPanel() {
   el('discoveryDefault').value='full';
   el('discoveryDefault').dispatchEvent(new Event('change'));
   CATWorkspace.grants=()=>['mail'];
-  CATWorkspace.findEmail=async job=>({
+  const getMail=async job=>({
     sources:job.jobId==='Unreadable' ? [] : [{kind:'attachment', messageId:'fixture-letter',
       title:'Terms.txt', text:'Use the approved name.'}], links:[],
     issues:job.jobId==='Unreadable' ? ['The attachment could not be read.'] : [],
   });
+  let releaseMail;
+  CATWorkspace.findEmail=async job=>{
+    await new Promise(resolve=>{releaseMail=resolve;});
+    return getMail(job);
+  };
   managedFixture.activateAnotherEditor('AutoFound');
+  await wait(()=>Boolean(releaseMail),'Start the selected reference search');
+  if (scans()!==3 || !el('referencePrompt').hidden || el('activity').dataset.state!=='working')
+    throw Error('Read the editor before searching references and defer the choice until the search finishes.');
+  releaseMail();
+  CATWorkspace.findEmail=getMail;
   await wait(()=>!el('linguistIntro').hidden && !el('send').disabled, 'Greet after an automatic import without a manual upload');
   if (el('introText').textContent!=="I've read the reference material, now I'm all set and ready!"
       || !el('referencePrompt').hidden || el('message').placeholder!=='How can I help?') throw Error('Use the agreed English copy.');

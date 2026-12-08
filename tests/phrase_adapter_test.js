@@ -522,6 +522,11 @@ async function testPhraseAdapter() {
     'Use the displayed segment throughout a rowspan and never use the QA row serial as a segment');
   qaFixture.qaBody.querySelector('button').onclick=e=>e.target.closest('td').classList.add('qa-ignored');
   const spelling=groupedQA.issues[1];
+  await adapter.reveal('6',5,true,adapter.snapshot().viewSignature,spelling);
+  check(qaFixture.qaBody.querySelector('[data-cat-bridge-warning] .type-column')?.textContent==='Spelling',
+    'Indicate the exact QA finding in Phrase without activating it');
+  adapter.clearReveal('6');
+  check(!qaFixture.qaBody.querySelector('[data-cat-bridge-warning]'),'Clear the previous warning highlight');
   await reject(()=>adapter.ignoreVerifiedIssue({...spelling,id:'5'}),'Reject a warning addressed by its row serial');
   const ignoredGroup=await adapter.ignoreVerifiedIssue(spelling);
   check(ignoredGroup.issues[1].ignored && !ignoredGroup.issues[0].ignored && !ignoredGroup.issues[2].ignored,
