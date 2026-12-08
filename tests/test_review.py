@@ -24,6 +24,30 @@ def data(rows, mode='basic', warnings=None):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_project_typography_exception_cannot_carry_over_to_another_assignment(self):
+        compact = 'Promotional percentages take no space before the percent sign.'
+        spaced = 'Use a space before the percent sign in this publication.'
+        warning = 'Missing space before percent sign'
+        row = segment('1', source='50% off', target='50% rabat')
+        candidate = dict(id='1', decision='exception', reason='The campaign guide specifies this format.',
+                         warning=warning, automatic=True,
+                         evidence=[{'kind':'reference', 'sourceId':'ref-1', 'excerpt':compact}])
+        response = dict(answer='', proposals=[], reviews=[candidate])
+        with patch.object(server, 'model_json', return_value=response) as provider:
+            for rule, expected in [(compact, 'exception'), (spaced, 'open'), (None, 'open')]:
+                with self.subTest(rule=rule):
+                    request = data([row], mode='enhanced', warnings=[{'id':'1', 'message':warning}])
+                    if rule:
+                        request['referenceEvidence'] = [dict(id='ref-1', title='Style guide', kind='file',
+                                                             passages=[{'line':1, 'text':rule}])]
+                    result = server.ai(request)
+                    self.assertEqual(result['reviews'][0]['decision'], expected)
+                    system, message = provider.call_args.args[0]
+                    self.assertNotIn(compact, system['content'])
+                    self.assertNotIn(spaced, system['content'])
+                    current = json.loads(message['content'])['data']['referenceEvidence']
+                    self.assertEqual(current, request.get('referenceEvidence', []))
+
     def test_explicit_decisions_only(self):
         rows = [segment(str(n)) for n in range(1, 7)]
         rows[-1]['target'] = ' '
