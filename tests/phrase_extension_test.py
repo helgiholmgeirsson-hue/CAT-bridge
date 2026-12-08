@@ -623,7 +623,8 @@ def run_in_chromium(token):
                 }
                 qa.qaRun.onclick=paint;
             }""")
-            panel.locator('#editReviewMode').select_option('each')
+            send('Use one at a time mode')
+            expect(panel.locator('#editReviewMode')).to_have_value('each')
             panel_click(panel.locator('#qaTask'))
             choices=panel.locator('#questionChoices')
             group=choices.get_by_role('button',name='Ignore all identical (2)',exact=True)
@@ -641,20 +642,30 @@ def run_in_chromium(token):
             print('Verified native Ignore all identical, a distinct Skip, final QA and return to Jobs without changing status.')
 
             # The current Jobs view can expose a filename control instead of an editor URL.
+            picked_job=new_job.replace('NewTrial','PickedFromList')
+            picked_frame=new_frame.replace('NewTrial','PickedFromList')
+            context.route(picked_frame,lambda route:route.fulfill(content_type='text/html',body=frame_html))
+            context.route(picked_job,lambda route:route.fulfill(content_type='text/html',body='<iframe src="'+picked_frame+'"></iframe>'))
             listing.bring_to_front()
-            listing.evaluate("""() => {
+            displayed_job=listing
+            listing.evaluate("""destination => {
               document.body.innerHTML='<table><thead><tr><th>Name</th><th>Status</th><th>Project</th></tr></thead><tbody></tbody></table>';
               setTimeout(()=>{
                 document.querySelector('tbody').innerHTML='<tr><td><button>Spring banner.xlsx</button></td><td>Accepted</td><td>Catalog</td></tr><tr><td>Closed.xlsx</td><td>Completed</td><td>Catalog</td></tr>';
-                document.querySelector('td button').onclick=()=>document.body.dataset.opened='Spring banner.xlsx';
+                document.querySelector('td button').onclick=()=>location.assign(destination);
               },400);
-            }""")
-            listing_id=panel.evaluate("async url=>(await chrome.tabs.query({url}))[0].id",LIST_URL)
-            native_jobs=panel.evaluate("async id=>CATJobList.load({id})",listing_id)
-            assert [item['name'] for item in native_jobs]==['Spring banner.xlsx']
-            listing.bring_to_front()
-            panel.evaluate("([id,key])=>CATJobList.open({id},key)",[listing_id,native_jobs[0]['id']])
-            expect(listing.locator('body')).to_have_attribute('data-opened','Spring banner.xlsx')
+            }""",picked_job)
+            panel_click(panel.locator('#refreshJobs'))
+            picker=panel.locator('#listedJobs .job-choice')
+            expect(picker).to_have_count(1)
+            expect(picker).to_contain_text('Spring banner.xlsx')
+            expect(panel.locator('#refreshJobs')).to_be_enabled()
+            panel_click(picker)
+            expect(listing).to_have_url(picked_job,timeout=12000)
+            expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.',timeout=20000)
+            expect(panel.locator('#referencePrompt')).to_be_visible(timeout=12000)
+            assert listing.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
+            print('Selected a delayed filename-only row in the job picker, opened its editor and completed Discovery.')
 
 
         finally:

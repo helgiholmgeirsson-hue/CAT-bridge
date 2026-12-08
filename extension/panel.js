@@ -18,6 +18,7 @@ let pendingQAIssue=null;
 let activeTool='chat', referencePrompt=false, qaRunning=false, discoveryTicket=0;
 let jobList=null, listVisible=false, listGeneration=0, listRetry=0;
 const reviewedJobs=new Set(), savedProposalDrafts=new Map();
+const jobListKeys=new Map();
 const selectedProposals=new Set();
 const appliedTargets=new Map();
 let proposalIndex=0, viewAllProposals=false;
@@ -305,7 +306,9 @@ async function showJobList(candidate) {
     for (const job of jobs) {
       const row=button(job.name,async()=>{
         event('Opening '+job.name+'…');
-        await CATJobList.open(candidate,job.id);
+        const editor=await CATJobList.open(candidate,job.id);
+        const editorId=CATPhrase.shellJobId(editor?.url) || CATPhrase.editorIdentity(editor?.url)?.jobId;
+        if (job.native && editorId) jobListKeys.set(editorId,job.id);
         queueAutoAttach();
       },'job-choice');
       if(job.project) row.append(node('span',job.project,'sub'));
@@ -323,7 +326,10 @@ async function showJobList(candidate) {
 async function backToJobs(reviewedId) {
   const live=await current();
   const next=await CATJobList.returnToList(jobList,live.windowId);
-  if (typeof reviewedId==='string') reviewedJobs.add(reviewedId);
+  if (typeof reviewedId==='string') {
+    reviewedJobs.add(reviewedId);
+    if (jobListKeys.has(reviewedId)) reviewedJobs.add(jobListKeys.get(reviewedId));
+  }
   if (CATJobList.isList(next.url) && next.status!=='loading') await showJobList(next);
   else queueAutoAttach();
 }

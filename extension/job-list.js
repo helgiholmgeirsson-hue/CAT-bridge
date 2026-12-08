@@ -27,7 +27,7 @@
       for (const doc of docs) for (const table of doc.querySelectorAll('table,[role="grid"],[role="table"]')) {
         const headers=[...table.querySelectorAll('thead th,[role="columnheader"],tr:first-child th')];
         const header = pattern => headers.findIndex(el=>pattern.test(label(el)));
-        const nameAt=header(/^(name|file|file name|filename|job name)$/i);
+        const nameAt=header(/^(name|file|file name|filename|job|job name|job file)$/i);
         const statusAt=header(/^(job )?status$/i);
         const projectAt=header(/^project$/i);
         if (table.id!=='job-list' && nameAt<0 && !table.querySelector('tr[id^="jobPart-"],a[href*="/translate"]')) continue;
@@ -36,7 +36,7 @@
           if (!cells.length) continue;
           const nameCell=row.querySelector('.jlc--file-info,[data-field="name"],[data-column="name"]') || cells[nameAt];
           const link=row.querySelector('a[href*="/web/job/"][href*="/translate"]');
-          const file=nameCell?.querySelector('a.twe,a,[role="link"],button') || link || nameCell;
+          const file=link || nameCell?.querySelector('a.twe') || nameCell?.querySelector('a,[role="link"],button') || nameCell;
           const status=label(row.querySelector('.jlc--job-status,.jobStatus,[data-column="status"],[data-field="status"]') || cells[statusAt]);
           if (closed.test(status)) { loaded=true; continue; }
           if (!available.test(status) && !(link && !status && statusAt<0)) continue;
@@ -85,9 +85,30 @@
     const selected=(await load(active)).find(item=>item.id===id);
     if (!selected) throw Error('The job list changed. Refresh it and select the intended job.');
     if (selected.native) {
-      const [{result}={}] = await chrome.scripting.executeScript({target:{tabId:list.id,frameIds:[0]},func:readRows,args:[id]});
-      if (result!==true) throw Error('Phrase could not open this job. Refresh its list and try again.');
-      return;
+      const before=await chrome.tabs.query({windowId:active.windowId});
+      const prior=new Map(before.map(t=>[t.id,t]));
+      let clickError;
+      try {
+        const [{result}={}] = await chrome.scripting.executeScript({target:{tabId:list.id,frameIds:[0]},func:readRows,args:[id]});
+        if (result!==true) clickError='The filename control could not be activated.';
+      } catch (error) {
+        // Same-tab navigation can destroy the document before Chrome returns the click result.
+        clickError=error.message;
+      }
+      const until=Date.now()+10000;
+      do {
+        const tabs=await chrome.tabs.query({windowId:active.windowId});
+        const editors=tabs.filter(t=>(root.CATPhrase.shellJobId(t.url) || root.CATPhrase.editorIdentity(t.url)) &&
+          (t.id===list.id || !prior.has(t.id) && t.openerTabId===list.id));
+        if (editors.length===1) {
+          const editor=editors[0];
+          if (editor.active) return editor;
+          if (tabs.some(t=>t.active && t.id===list.id)) return chrome.tabs.update(editor.id,{active:true});
+        }
+        if (editors.length>1) break;
+        await new Promise(resolve=>setTimeout(resolve,200));
+      } while (Date.now()<until);
+      throw Error(clickError || 'Could not verify which editor Phrase opened for '+selected.name+'. Select its tab or refresh the job list.');
     }
     const url = new URL('/web/job/' + encodeURIComponent(id) + '/translate', home).href;
     const tabs = await chrome.tabs.query({windowId:active.windowId});
