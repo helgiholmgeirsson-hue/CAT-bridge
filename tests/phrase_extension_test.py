@@ -389,7 +389,8 @@ def run_in_chromium(token):
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#confirmed')).to_have_text('3')
-            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            expect(panel.locator('#referencePrompt')).to_be_visible()
+            panel_click(panel.locator('#promptSkip'))
             panel_click(panel.locator('#changeHistory > summary'))
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
@@ -534,14 +535,19 @@ def run_in_chromium(token):
             expect(panel.locator('#proposalView')).to_be_visible()
             expect(panel.locator('#proposalTarget3')).to_have_count(0)
             expect(panel.locator('#applySuggestion')).to_be_enabled()
+            expect(panel.locator('#qaTask')).to_be_hidden()
+            expect(panel.locator('#previewTask')).to_be_hidden()
+            expect(trial.frame_locator('iframe').locator('#translation-table-virtual-scroll')).to_have_attribute('data-cat-bridge-review','1')
             assert trial.frames[1].evaluate('phraseState.counters.opened')==0
             panel_click(panel.locator('#applySuggestion'))
             expect(panel.locator('#proposalTarget2')).to_have_value('Gratis returnering inden for 30 dage.',timeout=12000)
             assert trial.frames[1].evaluate('fixture.rows[0].confirmed') is True
             trial.frames[1].evaluate("fixture.rows[1].target='Gratis returnering inden for 30 dage.';fixture.populate()")
-            panel_click(panel.locator('#refreshDiscovery'))
+            panel_click(panel.locator('#refreshSuggestions'))
             expect(panel.locator('#proposalTarget2')).to_have_count(0)
             expect(panel.locator('#questionTitle')).to_contain_text('need no edits',timeout=12000)
+            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            assert trial.frames[1].evaluate('Boolean(fixture.rows[1].confirmed)') is False
             assert trial.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
             print('Writable New job prepared two justified targets automatically, kept the third, confirmed the first and respected a saved manual edit.')
             # One Phrase-marked group, three different originals, one keep verdict.

@@ -173,15 +173,14 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.9.7</p>
+  <p class="sub">Version 0.9.8</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
   <div class="conversation" id="conversation">
     <section id="referencePrompt" class="linguist-note" hidden aria-labelledby="referencePromptTitle">
-      <span class="linguist-mark face" aria-hidden="true"><i></i></span>
-      <div class="greeting-bubble">
-        <h2 tabindex="-1" id="referencePromptTitle" aria-describedby="promptDetail">AI linguist</h2>
+      <div class="reference-question">
+        <h2 tabindex="-1" id="referencePromptTitle" aria-describedby="promptDetail">Add reference material?</h2>
         <p id="promptDetail"></p>
         <div class="toolbar"><button id="promptAdd" class="primary">Add reference material</button><button id="promptSkip">Not now</button></div>
       </div>
@@ -223,4 +222,4 @@
     </div>
   </div>
 </section>
-</main><footer><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="job-list.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="review-repetitions.js"></script><script src="review-comments.js"></script><script src="review-qa.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>
+</main><footer id="activity"><span class="activity-mark" aria-hidden="true"><i></i><i></i><i></i></span><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="job-list.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="review-repetitions.js"></script><script src="review-comments.js"></script><script src="review-qa.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>

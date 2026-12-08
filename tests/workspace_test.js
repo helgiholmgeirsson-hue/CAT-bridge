@@ -283,7 +283,7 @@ async function testManagedPanel() {
   if (managedFixture.health<2 || managedFixture.logins!==1) throw Error('Wait for hosting to start without repeating Google sign-in.');
   if (!el('workspace').hidden || scans()) throw Error('Keep Discovery behind the initial choices.');
   el('acceptStartTerms').click();
-  await wait(() => el('event').textContent === 'Discovery complete.' && !el('previewTask').disabled,
+  await wait(() => el('activity').dataset.state === 'waiting' && !el('referencePrompt').hidden && !el('promptSkip').disabled,
     'Attach the active Phrase frame and discover it without a click');
   if (el('workspace').hidden || !el('attach').hidden || scans() !== 1) throw Error('Discovery should attach the active job once.');
 
@@ -307,6 +307,8 @@ async function testManagedPanel() {
   await wait(() => el('question').hidden && !el('previewTask').disabled, 'Resume after deferring confirmation');
   el('previewTask').click();
   if (el('previewTask').getAttribute('aria-busy') !== 'true') throw Error('Preview must indicate progress immediately.');
+  if (el('activity').dataset.state!=='working' || el('activity').querySelectorAll('.activity-mark i').length!==3)
+    throw Error('Show the three-dot thinking indicator while preparing suggestions.');
   await wait(() => managedFixture.requests === 2 && el('questionTitle').textContent.includes('need no edits') && !el('previewTask').disabled, 'Reuse the signed-in account and its consent');
   managedFixture.activateWebsite();
   await wait(() => !el('send').disabled, 'Keep the previous job while visiting a website');
@@ -315,7 +317,7 @@ async function testManagedPanel() {
   }
   managedFixture.activateAnotherEditor();
   await wait(() => scans() === 2 && !el('send').disabled, 'Discover the newly active editor automatically');
-  if (!el('question').hidden || el('proposalTarget1') || !el('referencePrompt').hidden) throw Error('Reopening the job must respect Not now.');
+  if (!el('question').hidden || el('proposalTarget1') || el('referencePrompt').hidden) throw Error('Ask again after fresh Discovery when there is still no material.');
 
   el('discoveryDefault').value='full';
   el('discoveryDefault').dispatchEvent(new Event('change'));
@@ -356,6 +358,9 @@ async function testManagedPanel() {
   el('continueBasic').click();
   await wait(() => scans() === 6 && !el('send').disabled && managedFixture.requests === 2,
     'Allow an editor-only scan without accepting AI terms');
-  if (!el('referencePrompt').hidden || !el('linguistIntro').hidden) throw Error('Basic-only sessions must not claim external reference access.');
+  if (el('referencePrompt').hidden || !el('linguistIntro').hidden || el('promptAdd').textContent!=='Sign in to add material')
+    throw Error('Offer the optional reference step without claiming access in a Basic-only session.');
+  el('promptSkip').click();
+  await wait(()=>el('referencePrompt').hidden && managedFixture.requests===2,'Continue Basic without sending data.');
   return 'Managed panel passed: sign-in first, one-time terms, automatic editor Discovery, persistent chat, and Basic mode.';
 }

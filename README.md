@@ -1,4 +1,4 @@
-# CAT Bridge 0.9.7
+# CAT Bridge 0.9.8
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -6,7 +6,9 @@ CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned
 
 Open the Phrase Jobs list and choose a file in CAT Bridge. The list shows open assignments on the current Phrase page. The extension opens the chosen editor and starts Discovery. You can also start from an open editor.
 
-After Discovery reads additional material, the AI linguist introduces itself once and opens Review. If Discovery finds no material, choose **Add reference material** or **Not now**. The second choice opens Review with the available editor, TM and termbase evidence. CAT Bridge remembers that choice for this job.
+Discovery reads the editor first, including its available TM and termbase matches. After the selected reference search finishes, a job with no loaded external material offers **Add reference material** and **Not now**. Choosing **Not now** continues the current review. A new Discovery asks again if the references are still empty. A job with loaded material continues directly.
+
+Each suggestion brings its segment into view in Phrase. Clicking back into a suggestion after scrolling the editor brings it back, with keyboard focus staying in the side panel. **Refresh suggestions** rereads the editor after manual changes. **View all** sits below the current decision. Three moving dots and a highlight in the status text indicate work in progress. At a decision the indicator stands still.
 
 Drop files or folders, use **Choose files** or **Choose folder**, or enter a website, shared Drive folder or file link under **Fetch from**. **Loaded material** lists the sources CAT Bridge read. Use **Include all** or the individual checkboxes to choose which sources the AI can use for review. Pasted instructions also have a checkbox. **References** reopens the picker during review. A change to the evidence marks pending suggestions for rechecking and keeps your edited drafts. Adding material to a Basic job enables Enhanced for that job.
 

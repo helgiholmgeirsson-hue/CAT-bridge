@@ -160,10 +160,42 @@ nav button { padding: 8px 4px; }
 #linguistIntro .greeting-bubble { display:flex; align-items:flex-start; gap:6px; font-size:12px; }
 #dismissIntro { margin-left:auto; padding:0; min-width:24px; min-height:24px; }
 .source-return { position:sticky; bottom:0; padding:8px 0; background:#fff; }
-#event { display:block; font-size:15px; line-height:1.35; font-weight:550; color:#244638; overflow-wrap:anywhere; }
-#event.working { background:linear-gradient(100deg,#254f41 38%,#397458 46%,#527d69 50%,#397458 54%,#254f41 62%);
-  background-size:275% 100%; color:transparent; background-clip:text; -webkit-background-clip:text; animation:status-light 1.1s linear infinite; }
-@keyframes status-light { 0%,8% { background-position:100% 0; } 90%,100% { background-position:0 0; } }
-@media (prefers-reduced-motion:reduce),(forced-colors:active) { #event.working { background:none; color:var(--muted); animation:none; } }
+#activity { display:flex; align-items:center; gap:9px; min-height:40px; padding:6px 12px; }
+#event { min-width:0; max-height:3.9em; overflow-y:auto; font-size:15px; line-height:1.3; font-weight:600; color:#244638; overflow-wrap:anywhere; }
+.activity-mark { flex:none; width:36px; height:24px; display:none; align-items:center; justify-content:center; gap:3px; border-radius:7px; }
+#activity[data-state="working"] { background:#e9f4ed; }
+#activity[data-state="working"] .activity-mark { display:flex; background:#11604a; }
+#activity[data-state="working"] .activity-mark i { width:5px; height:5px; border-radius:50%; background:#f3fff8; animation:thinking-dot 1.12s ease-in-out infinite; }
+#activity[data-state="working"] .activity-mark i:nth-child(2) { animation-delay:.15s; }
+#activity[data-state="working"] .activity-mark i:nth-child(3) { animation-delay:.30s; }
+#activity[data-state="working"] #event { background:linear-gradient(100deg,#183d30 35%,#287251 47%,#34785a 51%,#245f46 56%,#183d30 65%);
+  background-size:240% 100%; color:transparent; background-clip:text; -webkit-background-clip:text; animation:status-light 1.15s linear infinite; }
+#activity:is([data-state="waiting"],[data-state="ready"]) .activity-mark { display:flex; background:#e0ede4; color:#225b43; }
+#activity[data-state="waiting"] .activity-mark::before { content:''; width:4px; height:10px; border-inline:2px solid; }
+#activity[data-state="ready"] .activity-mark::before { content:''; width:10px; height:5px; border:solid currentColor; border-width:0 0 2px 2px; transform:translateY(-1px) rotate(-45deg); }
+@keyframes thinking-dot { 0%,60%,100% { transform:translateY(1px); opacity:.75; } 30% { transform:translateY(-4px); opacity:1; } }
+@keyframes status-light { 0%,6% { background-position:100% 0; } 94%,100% { background-position:0 0; } }
+@media (prefers-reduced-motion:reduce),(forced-colors:active) {
+  #activity[data-state="working"] #event { background:none; color:var(--ink); animation:none; }
+  #activity[data-state="working"] .activity-mark i { animation:none; }
+}
+@media (forced-colors:active) {
+  #activity[data-state="working"] .activity-mark i { background:CanvasText; forced-color-adjust:none; }
+}
+.reference-question { flex:1; padding:12px; background:white; border:1px solid var(--line); border-radius:8px; }
+.reference-question h2 { margin:0; }
+.reference-question p { margin:5px 0 10px; }
+.reference-question .toolbar { margin:0; }
+.proposal-heading,.proposal-meta { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+.proposal-heading { margin-top:8px; }
+.proposal-heading h2 { margin:0; }
+.proposal-heading button,.proposal-views button { border:0; background:transparent; padding:4px 2px; color:var(--blue); font-size:12px; }
+.proposal-views { margin:0 0 8px; }
+.proposal .new:is(textarea) { display:block; min-height:3.2em; max-height:min(20dvh,10rem); }
+.proposal .proposal-actions { position:sticky; bottom:0; background:white; margin:4px 0; padding:2px 0; }
+.proposal .proposal-reason[open] { max-height:min(17dvh,9rem); overflow:auto; }
+.proposal .edit-options { margin:0 0 0 auto; }
+.proposal .edit-options button { margin:4px 4px 0 0; }
+.proposal-meta .sub { margin-left:auto; }
 
 .composer:has(#linguistIntro:not([hidden])) .composer-heading .linguist-mark { display: none; }

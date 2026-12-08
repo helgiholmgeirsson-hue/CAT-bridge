@@ -89,7 +89,7 @@ async function resolveReviewItem(run,id) {
     setQuestion({qaEdit:edit,title:issue.message+' · segment '+id,detail:(run.held.get(id)||'')+notice,reply,
       actions:[...warningActions(run,edit),...actions],cancelLabel:'Skip',onCancel:()=>skipFinding(run,edit)});
   } else {
-    setQuestion({title,detail:'Segment '+id+' · '+(run.held.get(id)||'')+' Reply in the conversation.',reply,actions,
+    setQuestion({title,segment:{id,before:row},detail:'Segment '+id+' · '+(run.held.get(id)||'')+' Reply in the conversation.',reply,actions,
       cancelLabel:'Leave open',onCancel:()=>askOutstanding(run)});
   }
 }
@@ -283,6 +283,11 @@ async function receiveReviewBatch(plan,response) {
       showProposals();
       event(proposals.length+' target'+(proposals.length===1?'':'s')+' ready to review.');
       return;
+    }
+    if (run.stage==='qa' && run.refreshingSuggestions) {
+      run.stage='awaitingQA';
+      showStage(run,'QA suggestions refreshed','The remaining findings are available in Phrase.');
+      return askOutstanding(run);
     }
     return run.stage==='qa'?finishHandoff(run,run.baseline.baseline):afterReview(run);
   }
@@ -619,12 +624,13 @@ async function checkOpenSuggestions() {
     const ids=new Set(obsolete.map(edit=>edit.id));
     proposals=proposals.filter(edit=>!ids.has(edit.id));
     for (const id of ids) {
-      run.held.set(id,'Edited in Phrase. Refresh Discovery to review the saved target.');
+      run.held.set(id,'Edited in Phrase. Refresh suggestions to review the saved target.');
       decisionCache.delete(id);run.ready.delete(id);selectedProposals.delete(id);
     }
     snap.segments=snap.segments.map(row=>visible.get(row.id)||row);
+    run.needsRefresh=true;
     showProposals();renderRunSummary();
-    event('A target was edited in Phrase. Refresh Discovery to review the saved text.');
+    event('A target changed in Phrase. Refresh suggestions to review the saved text.','waiting');
   } catch { /* Transient tab changes are handled by attachment and the next snapshot. */ }
   finally { checkingSuggestions=false; }
 }

@@ -94,7 +94,7 @@ async function handleCommentDecision(plan,decision) {
     return executeRequest({...plan,data:{...plan.data,message:'Assess the discussion using the translator’s decision: '+answer.slice(0,4000)}});
   };
   const ask=(title,actions=[])=>{
-    setQuestion({title,detail:'Segment '+row.id+' · '+thread.comments.at(-1).text+'\n'+reason,
+    setQuestion({title,segment:{id:row.id,before:row},detail:'Segment '+row.id+' · '+thread.comments.at(-1).text+'\n'+reason,
       actions,reply:clarify,cancelLabel:'Leave open',onCancel:()=>leaveComment(plan,reason)});
   };
   const cited=Boolean(decision?.commentQuote?.trim() && decision?.targetQuote?.trim() &&

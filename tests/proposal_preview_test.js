@@ -123,6 +123,7 @@ function mockProposalWorkflow() {
           if (message.highlight) highlighted.push(message.id);
           return {ok:true,value:{...rows.find(row=>row.id===message.id)}};
         }
+        if (message.op === 'clearReveal') return {ok:true,value:true};
         if (message.op === 'discover') return {ok: true, value: {
           snapshot: {...snapshot, coverage: 'view'}, complete: true, checked: rows.length, read: rows.length, total: rows.length,
           records: rows.map(row => ({id: row.id, source: row.source, checked: true, note: '', matches: []})),
@@ -191,7 +192,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   }
   await expect(()=>!byId('attach').disabled, 'Wait for the panel to start');
   byId('attach').click();
-  await expect(() => byId('status').textContent === 'Phrase connected' && status() === 'Discovery complete.'
+  await expect(() => byId('status').textContent === 'Phrase connected' && status() === 'Waiting for your choice.'
     && byId('toolTray').hidden && backendCalls.length === 0, 'Attach to the hidden tab address and discover locally');
   await expect(() => !byId('referencePrompt').hidden && !byId('promptSkip').disabled, 'Offer optional material after discovering an empty job');
   byId('promptSkip').click();
@@ -241,6 +242,16 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
   await expect(() => highlighted.at(-1)==='1' && !cards()[0].querySelector('.segment-context').open,
     'Bring the suggestion into view in Phrase and collapse the duplicate source and target');
   const firstTarget=()=>cards()[0].querySelector('textarea');
+  if (!byId('tasks').hidden || !byId('previewTask').hidden || !byId('qaTask').hidden ||
+      !byId('refreshSuggestions') || !(byId('skipSuggestion').compareDocumentPosition(byId('proposalView')) & Node.DOCUMENT_POSITION_FOLLOWING))
+    throw Error('Keep the primary decision ahead of View all and hide launch controls while reviewing.');
+  const visits=highlighted.length;
+  firstTarget().focus();
+  firstTarget().setSelectionRange(2,2);
+  firstTarget().click();
+  await expect(()=>highlighted.length>visits && highlighted.at(-1)==='1','Interacting reveals the same segment again');
+  if (document.activeElement!==firstTarget() || firstTarget().selectionStart!==2 || attempted.length)
+    throw Error('Revealing the row must preserve the translator’s caret and the original target.');
   await expect(() => cards()[0].querySelector('.old').textContent === 'Original 0'
     && firstTarget().value === 'Proposed 0'
     && cards()[0].textContent.includes('Example source 0')
@@ -282,6 +293,10 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
     'Apply as draft and show the next one');
   byId('proposalView').click();
   await expect(() => cards().length===3 && firstTarget().value===typed, 'View all retains the edit to the skipped suggestion');
+  cards()[0].querySelector('textarea').click();
+  await expect(()=>highlighted.at(-1)==='1','Focus the chosen card in the all-suggestions view');
+  cards()[1].querySelector('textarea').click();
+  await expect(()=>highlighted.at(-1)==='3','Follow the next chosen card without writing');
   byId('proposalView').click();
   await expect(() => cards().length===1 && firstTarget().value==='Proposed 2', 'Return to the focused suggestion');
   byId('proposalView').click();
@@ -305,7 +320,7 @@ async function testProposalPreview({attempted, applied, confirmed, backendCalls,
     && !byId('issues').childElementCount, 'Run Phrase QA and prepare fixes with no duplicate list');
   await expect(() => !byId('attach').disabled, 'Wait for the QA proposal to be ready for input');
   Array.from(cards()[0].querySelectorAll('button')).find(button=>button.textContent==='Show in Phrase').click();
-  await expect(() => !byId('attach').disabled && editorCalls[editorCalls.length - 1] === 'qaClick' && status().includes('Opened segment #2'),
+  await expect(() => !byId('attach').disabled && editorCalls.includes('qaClick') && status().includes('Opened segment #2'),
     'Open the native warning’s segment');
 
   document.querySelector('[data-tab="segments"]').click();

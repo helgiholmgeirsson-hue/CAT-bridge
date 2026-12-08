@@ -317,6 +317,7 @@
     let discoveryProgress = null;
     let anchors = new Map();
     let anchorSignature = null;
+    let highlightSheet=null, revealRequest=null;
     function snapshot(rows, view, coverage = 'mounted', reason = '') {
       const meta = view.meta;
       return {
@@ -491,33 +492,100 @@
       return entry;
     }
 
-    async function reveal(id, position, highlight = false) {
-      if (scanning || discovering || writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
-      let entry;
-      try { entry = await locateSegment(id, position); }
-      catch (error) {
-        if (!nativeCommand || !highlight) throw error;
-        await scanDomAnchors(id,position);
-        entry = await locateSegment(id,position);
-      }
-      if (highlight) {
-        // Point out the row without activating its editor or triggering a match lookup.
-        entry.element.animate?.([{boxShadow:'inset 4px 0 #147154'}, {boxShadow:'inset 4px 0 #147154'}], 1800);
-      }
-      if (nativeCommand) {
-        const live = await stateView(currentView(doc));
-        return live?.rows.find(row=>row.id === String(id)) || {...entry.row,readOnly:null};
-      }
-      return entry.row;
+    function cellsVisible(entry,view) {
+      if (!entry?.element.isConnected) return false;
+      const clip=view.scroll.getBoundingClientRect(), win=doc.defaultView;
+      return ['.text-area-source-container','.twe_target'].every(selector=>{
+        const box=entry.element.querySelector(selector)?.getBoundingClientRect();
+        if (!box || box.width<=0 || box.height<=0) return false;
+        const top=Math.max(clip.top,0), bottom=Math.min(clip.bottom,win.innerHeight);
+        const height=Math.min(box.bottom,bottom)-Math.max(box.top,top);
+        const width=Math.min(box.right,clip.right,win.innerWidth)-Math.max(box.left,clip.left,0);
+        return width>=Math.min(24,box.width)-.5 && height>0 && height>=Math.min(box.height,(bottom-top)*.85)-1;
+      });
     }
 
-    async function scanDomAnchors(id,position) {
-      const scroller = currentView(doc).scroll;
-      const step = Math.max(1,Math.floor(scroller.clientHeight*0.8));
-      for (let top=0;top<=scroller.scrollHeight+step;top+=step) {
-        scroller.scrollTop=Math.min(top,scroller.scrollHeight-scroller.clientHeight);
+    function clearReveal(id) {
+      if (revealRequest?.id===String(id)) revealRequest=null;
+      const scroll=doc.getElementById('translation-table-virtual-scroll');
+      if (scroll?.dataset.catBridgeReview===String(id)) delete scroll.dataset.catBridgeReview;
+      return true;
+    }
+
+    function highlightRow(entry,view) {
+      // The rule follows a verified position across virtualised DOM replacements. It never selects an editor input.
+      if (!highlightSheet) {
+        highlightSheet=new doc.defaultView.CSSStyleSheet();
+        doc.adoptedStyleSheets=[...doc.adoptedStyleSheets,highlightSheet];
+      }
+      const {id,position}=entry.row;
+      view.scroll.dataset.catBridgeReview=id;
+      const row='#translation-table-virtual-scroll[data-cat-bridge-review="'+id+'"] .twe_segment[data-position="'+position+'"]';
+      highlightSheet.replaceSync(row+' { box-shadow:inset 3px 0 #3386c5; } '+row+' .text-area-source-container, '+row+
+        ' .twe_target { outline:2px solid #6aa9d7; outline-offset:-2px; }');
+    }
+
+    async function reveal(id, position, highlight = false, expectedView) {
+      if (scanning || discovering || writing || handlingQA) throw Error('Wait for the current Phrase action to finish.');
+      if (!highlight) {
+        const entry=await locateSegment(id,position);
+        if (!nativeCommand) return entry.row;
+        const live=await stateView(currentView(doc));
+        return live?.rows.find(row=>row.id===String(id)) || {...entry.row,readOnly:null};
+      }
+      const view=currentView(doc), request={id:String(id)};
+      revealRequest=request;
+      function ensureView() {
+        const now=currentView(doc);
+        if (revealRequest!==request || now.scroll!==view.scroll || now.signature!==view.signature ||
+            (expectedView!==undefined && expectedView!==now.signature)) throw Error('The Phrase view changed. Refresh suggestions.');
+      }
+      ensureView();
+      const live=await stateView(view);
+      ensureView();
+      const native=live?.rows.find(row=>row.id===request.id);
+      if (live && (!native || (position!==undefined && native.position!==position))) throw Error('The segment changed. Refresh suggestions.');
+      const locate=()=>mounted(view).find(item=>item.row.id===request.id && (position===undefined || item.row.position===position));
+      let entry=locate();
+      if (!cellsVisible(entry,view)) {
+        if (live?.snap.unsaved>0 || (!live && doc.activeElement?.closest('.twe_segment') &&
+            doc.activeElement.matches('input,textarea,[contenteditable="true"]'))) throw Error('Finish your active edit in Phrase, then retry.');
+        if (!entry) {
+          if (anchorSignature!==view.signature) { anchors.clear(); anchorSignature=view.signature; }
+          const cached=anchors.get(request.id);
+          const max=Math.max(0,view.scroll.scrollHeight-view.scroll.clientHeight);
+          const index=live?.snap.coverage==='view' ? live.rows.findIndex(row=>row.id===request.id) : -1;
+          if (cached!==undefined || index>=0) {
+            view.scroll.scrollTop=cached ?? max*index/Math.max(1,live.rows.length-1);
+            await pause();
+            ensureView();
+          }
+          if (!locate()) await scanDomAnchors(view,locate,ensureView);
+          entry=locate();
+        }
+        if (!entry) throw Error('The segment is outside the current Phrase view. Check the editor filters.');
+        entry.element.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
         await pause();
-        if (mounted(currentView(doc)).some(e=>e.row.id===String(id) && e.row.position===position)) return;
+        ensureView();
+        entry=locate();
+      }
+      if (!cellsVisible(entry,view)) throw Error('Phrase could not show the source and target. Open the editor and try again.');
+      anchors.set(request.id,view.scroll.scrollTop);
+      anchorSignature=view.signature;
+      highlightRow(entry,view);
+      return native || (nativeCommand ? {...entry.row,readOnly:null} : entry.row);
+    }
+
+    async function scanDomAnchors(view,locate,ensureView) {
+      const scroller=view.scroll;
+      if (!scroller.clientHeight) throw Error('Open the Phrase editor before revealing a segment.');
+      const step=Math.max(1,Math.floor(scroller.clientHeight*.8));
+      for (let top=0;top<scroller.scrollHeight+step;top+=step) {
+        scroller.scrollTop=top;
+        await pause();
+        ensureView();
+        for (const {row} of mounted(view)) anchors.set(row.id,scroller.scrollTop);
+        if (locate()) return;
         if (scroller.scrollTop>=scroller.scrollHeight-scroller.clientHeight-1) break;
       }
     }
@@ -1061,8 +1129,8 @@
       row: (id,position) => nativeCommand ? readNativeRow(id,position) : reveal(id,position),
       scan,
       discover, discoveryProgress: () => discoveryProgress,
-      stop: () => { cancelled = true; return {stopped: scanning || discovering || writing || handlingQA}; },
-      reveal, applyTarget, restoreTarget, confirmSegment: (before,peers) => setConfirmation(before,true,peers),
+      stop: () => { cancelled = true; revealRequest=null; return {stopped: scanning || discovering || writing || handlingQA}; },
+      reveal, clearReveal, applyTarget, restoreTarget, confirmSegment: (before,peers) => setConfirmation(before,true,peers),
       qa, runQA, loadMoreQA, goToQAIssue, ignoreVerifiedIssue,
     };
   }
