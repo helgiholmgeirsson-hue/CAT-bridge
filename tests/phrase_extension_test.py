@@ -443,8 +443,9 @@ def run_in_chromium(token):
                       +'<tr seq-no="1"><td class="seq-no">7</td><td class="type-column">Not confirmed segment</td></tr></table>';
                 };
             }""")
+            expect(panel.locator('#qaTask')).to_be_enabled(timeout=12000)
             panel_click(panel.locator('#qaTask'))
-            expect(editor.locator('#qa-results-table .type-column')).to_have_text('Not confirmed segment')
+            expect(editor.locator('#qa-results-table .type-column')).to_have_text(['Not confirmed segment'],timeout=12000)
             expect(panel.locator('#runSummary')).to_contain_text('unconfirmed',timeout=12000)
             expect(panel.locator('#qaTask')).to_be_enabled(timeout=12000)
             expect(panel.locator('#runSummary')).not_to_contain_text('Review the remaining warnings')
