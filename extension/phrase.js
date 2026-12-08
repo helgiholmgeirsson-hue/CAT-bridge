@@ -879,15 +879,24 @@
 
     function qaEntries(panel) {
       const rows = Array.from(panel.querySelectorAll('#qa-results-table tr')).filter(row => row.querySelector('.type-column'));
-      let lastId = '';
+      let groupId='', groupEnd=0, section;
       return rows.map((row, index) => {
-        const id = row.querySelector('.seq-no')?.textContent.trim() || row.getAttribute('seq-no');
-        if (/^\d+$/.test(id ?? '')) lastId = id;
+        // A tr's seq-no numbers the QA findings. The segment number is printed in
+        // the first cell of its group and can span several warnings.
+        if (section!==row.parentElement) {section=row.parentElement;groupId='';groupEnd=0;}
+        const cell=row.querySelector('.seq-no');
+        const printed=cell?.textContent.trim();
+        if (printed) {
+          groupId=/^[1-9]\d*$/.test(printed)?printed:'';
+          groupEnd=cell.rowSpan===0?Infinity:row.sectionRowIndex+cell.rowSpan;
+        } else if (!cell && row.sectionRowIndex>=groupEnd) {
+          groupId='';
+        }
         const type = row.querySelector('.type-column')?.textContent.trim() ?? '';
         const info = row.querySelector('.info-column')?.textContent.trim() ?? '';
         const message = info && info !== type ? type + ' · ' + info : type;
         const state=qaIgnoreState(row);
-        return {row, issue:{index,id:lastId,type,message:message.slice(0,600),ignored:state.ignored,canIgnore:Boolean(state.control)}};
+        return {row, issue:{index,id:groupId,type,message:message.slice(0,600),ignored:state.ignored,canIgnore:Boolean(groupId && state.control)}};
       });
     }
 
@@ -1008,7 +1017,7 @@
         const matching=()=>qaEntries(panel).filter(entry=>entry.issue.id===expected.id && entry.issue.message===expected.message);
         const entries=matching();
         const entry=entries[0];
-        if (entries.length!==1 || entry.issue.index!==expected.index || entry.issue.ignored) throw Error('The Phrase warning changed. Run QA again.');
+        if (!expected.id || entries.length!==1 || entry.issue.index!==expected.index || entry.issue.ignored) throw Error('The Phrase warning changed. Run QA again.');
         const {control}=qaIgnoreState(entry.row);
         if (!control) throw Error('Phrase does not offer Ignore for this warning.');
         if (typeof control.click==='function') control.click();

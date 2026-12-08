@@ -492,6 +492,21 @@ async function testPhraseAdapter() {
   ignore.addEventListener('click',()=>ignore.setAttribute('data-qa-ignore-state','is-ignored'));
   await reject(()=>adapter.ignoreVerifiedIssue({...qa.issues[0],message:'Changed'}),'Reject an altered exception');
   check((await adapter.ignoreVerifiedIssue(qa.issues[0])).issues[0].ignored,'Verify the exact native ignore action');
+  qaFixture.qaBody.innerHTML='<table id="qa-results-table"><tbody>'+
+    '<tr seq-no="4"><td class="seq-no" rowspan="2">6</td><td class="type-column">Not confirmed segment</td></tr>'+
+    '<tr seq-no="5"><td class="type-column">Spelling</td><td class="info-column">sampleterm</td><td><button aria-label="Ignore">Ignore</button></td></tr>'+
+    '<tr seq-no="6"><td class="seq-no" rowspan="2">11</td><td class="type-column">Missing number</td></tr>'+
+    '<tr seq-no="7"><td class="type-column">Not confirmed segment</td></tr>'+
+    '<tr seq-no="8"><td class="type-column">Unassigned finding</td><td><button aria-label="Ignore">Ignore</button></td></tr></tbody></table>';
+  const groupedQA=adapter.qa();
+  check(groupedQA.issues.map(w=>w.id).join(',')==='6,6,11,11,' && !groupedQA.issues[4].canIgnore,
+    'Use the displayed segment throughout a rowspan and never use the QA row serial as a segment');
+  qaFixture.qaBody.querySelector('button').onclick=e=>e.target.closest('td').classList.add('qa-ignored');
+  const spelling=groupedQA.issues[1];
+  await reject(()=>adapter.ignoreVerifiedIssue({...spelling,id:'5'}),'Reject a warning addressed by its row serial');
+  const ignoredGroup=await adapter.ignoreVerifiedIssue(spelling);
+  check(ignoredGroup.issues[1].ignored && !ignoredGroup.issues[0].ignored && !ignoredGroup.issues[2].ignored,
+    'Ignore the intended finding on the second row in a segment group');
   qaFixture.qaBody.innerHTML='<p role="status">No QA warnings found.</p>';
   check(adapter.qa().ready && !adapter.qa().issues.length, 'Recognize a native zero-warning result');
 

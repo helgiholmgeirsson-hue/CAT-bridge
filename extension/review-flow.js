@@ -571,7 +571,7 @@ async function finishHandoff(run,qa) {
   if (!complete) details.push('The current view covers only part of the job.');
   if (open.length) details.push(open.length+' unconfirmed '+(open.length===1?'segment.':'segments.'));
   if (skipped.length) details.push(skipped.length+' QA '+(skipped.length===1?'warning left':'warnings left')+' open by you.');
-  else if (warnings.length) details.push('Review the remaining warnings in Phrase.');
+  else if (warnings.some(substantiveQA)) details.push('Review the remaining warnings in Phrase.');
   if (run.held.size) details.push('Open the items below.');
   if (ready) details.push('Review the changes in Phrase and mark the job Completed when you are ready.');
   showStage(run,ready?'Ready for your review':onlySkipped?'QA checked · warnings left open':'Needs review',details.join(' '));

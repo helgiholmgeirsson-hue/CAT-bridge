@@ -1741,7 +1741,6 @@ function renderQA(q) {
   }
 }
 
-const substantiveQA=issue=>!issue.ignored && !/^(?:(?:segments?\s+)?not confirmed|unconfirmed(?:\s+segments?)?)$/i.test(issue.type??issue.message);
 const warningKey=issue=>JSON.stringify([issue.id,issue.type??'',issue.message]);
 
 async function goToWarning(expected,announce=true) {

@@ -186,10 +186,13 @@ def install_fixture_routes(context, capture=False):
 
     context.route('https://cloud.memsource.com/**', serve(JOB_URL, shell_html))
     context.route(LIST_URL, lambda route: route.fulfill(content_type='text/html',body='''
-        <table id="job-list"><tr id="jobPart-Job99"><td class="jlc--file-info"><a href="#" class="twe">Practice job</a></td>
-        <td class="jobStatus">Accepted</td><td class="jlc--project">Training</td></tr>
+        <table id="job-list"><tr><th>Name</th><th>Status</th><th>Project</th></tr>
+        <tr id="jobPart-Job99"><td class="jlc--file-info"><a href="#" class="twe"><span class="fileName">Practice job</span></a></td>
+        <td class="jobStatus"><div><span class="statusName">Accepted</span><div class="data" hidden>
+        <table><tr><td>Job history</td><td><a href="/web/job/Wrong/translate">Previous job</a></td></tr></table></div></div></td>
+        <td class="jlc--project"><a class="project-name">Training</a><div hidden>Project owner</div></td></tr>
         <tr id="jobPart-Done88"><td class="jlc--file-info"><a href="#" class="twe">Finished job</a></td>
-        <td class="jobStatus">Completed</td></tr></table>'''))
+        <td class="jobStatus"><span class="statusName">Completed</span><div hidden>Previously Accepted</div></td></tr></table>'''))
     context.route('https://editor.memsource.com/**', serve(EDITOR_URL, editor_html))
 
 
@@ -260,6 +263,7 @@ def run_in_chromium(token):
             displayed_job = listing
             panel_click(panel.locator('#attach'))
             expect(panel.locator('#listedJobs .job-choice')).to_have_count(1)
+            expect(panel.locator('#listedJobs .job-choice')).to_have_text('Practice jobTraining')
             panel_click(panel.get_by_role('button', name='Practice job', exact=False))
             displayed_job = job
             expect(panel.locator('#status')).to_have_text('Phrase connected')
@@ -430,6 +434,25 @@ def run_in_chromium(token):
             expect(editor.locator('#qa-results-table .seq-no', has_text='7')).to_have_count(0)
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review', timeout=12000)
 
+            # The editor reports pending confirmation as a QA row even when the saved translation is correct.
+            native.evaluate("""() => {
+                fixture.rows[6].confirmed=false;
+                fixture.populate();
+                document.querySelector('#qa-run-button').onclick=()=>{
+                    document.querySelector('.qa-panel-body').innerHTML='<table id="qa-results-table">'
+                      +'<tr seq-no="1"><td class="seq-no">7</td><td class="type-column">Not confirmed segment</td></tr></table>';
+                };
+            }""")
+            panel_click(panel.locator('#qaTask'))
+            expect(editor.locator('#qa-results-table .type-column')).to_have_text('Not confirmed segment')
+            expect(panel.locator('#runSummary')).to_contain_text('unconfirmed',timeout=12000)
+            expect(panel.locator('#qaTask')).to_be_enabled(timeout=12000)
+            expect(panel.locator('#runSummary')).not_to_contain_text('Review the remaining warnings')
+            expect(panel.locator('#proposalTarget7')).to_have_count(0)
+            expect(panel.locator('#question')).to_be_hidden()
+            expect(seventh.locator('.twe_target .te_text_container')).to_have_text(QA_TARGET)
+            expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label','Not confirmed')
+
             # The handoff can turn ready only after the actual native warnings and open rows clear.
             native.evaluate("""() => {
                 fixture.rows.forEach(row=>row.confirmed=true);
@@ -482,7 +505,7 @@ def run_in_chromium(token):
             panel_click(panel.get_by_role('button',name='Finish review',exact=True))
             expect(panel.locator('#jobPicker')).to_be_visible()
             expect(panel.locator('#listedJobs')).to_contain_text('Reviewed in CAT Bridge')
-            expect(listing.locator('#jobPart-Job99 .jobStatus')).to_have_text('Accepted')
+            expect(listing.locator('#jobPart-Job99 .statusName')).to_have_text('Accepted')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             new_job='https://cloud.memsource.com/web/job/NewTrial/translate'
             new_frame=EDITOR_URL.replace('Job99','NewTrial')+'?memsourceServerUrl=https%3A%2F%2Fcloud.memsource.com&dc=eu&targetAccount=trial'
