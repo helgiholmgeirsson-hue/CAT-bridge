@@ -146,7 +146,10 @@ function mountPhraseFixture({count=95, persist=false, cat=false, staleAt=null, j
         }, 75);
       };
       if (hiddenViewport) {
-        target.getBoundingClientRect = () => ({left: 200, right: 500, top: 30, bottom: 50, width: 300, height: 20});
+        const targetBox = () => ({left: 200, right: 500, top: 30, bottom: 50, width: 300, height: 20});
+        target.getBoundingClientRect = targetBox;
+        el.querySelector('.twe_target').getBoundingClientRect = targetBox;
+        el.querySelector('.text-area-source-container').getBoundingClientRect = () => ({...targetBox(),left:10,right:190,width:180});
         el.scrollIntoView = () => { revealedTarget = target; };
       }
       source.textContent = rows[index].source;
@@ -417,6 +420,22 @@ async function testPhraseAdapter() {
     }));
   check(scroller.scrollTop === 90, 'Restore editor scroll after scan');
   check((await adapter.reveal('95', 94)).id === '95', 'Reveal row from captured viewport offset');
+  const originalFocus=document.activeElement, view=all.viewSignature;
+  const mutations=[pastes.length,blurs.length,confirmations.length].join();
+  for (const id of ['1','95','95']) {
+    scroller.scrollTop=id==='1'?scroller.scrollHeight:0;
+    await wait(90);
+    check((await adapter.reveal(id,Number(id)-1,true,view)).id===id && scroller.dataset.catBridgeReview===id,
+      'Reveal and highlight both columns of the exact virtualized row '+id);
+    const rowElement=scroller.querySelector('[data-position="'+(Number(id)-1)+'"]');
+    for (const cell of rowElement.querySelectorAll('.text-area-source-container,.twe_target'))
+      check(getComputedStyle(cell).outlineStyle==='solid','Mark source and target after scrolling');
+  }
+  check(originalFocus===document.activeElement && mutations===[pastes.length,blurs.length,confirmations.length].join(),
+    'Showing an offscreen suggestion must not focus, write or confirm in Phrase');
+  await reject(()=>adapter.reveal('1',0,true,'changed filter'),'Reject a different editor view');
+  adapter.clearReveal('95');
+  check(!scroller.dataset.catBridgeReview,'Remove the highlight after review');
   document.getElementById('twe_translation_table').setAttribute('aria-rowcount', '100');
   const partial = await adapter.scan();
   check(partial.coverage === 'partial' && partial.segments.length === 95, 'Mark count mismatch as partial');
@@ -503,6 +522,11 @@ async function testPhraseAdapter() {
     'Use the displayed segment throughout a rowspan and never use the QA row serial as a segment');
   qaFixture.qaBody.querySelector('button').onclick=e=>e.target.closest('td').classList.add('qa-ignored');
   const spelling=groupedQA.issues[1];
+  await adapter.reveal('6',5,true,adapter.snapshot().viewSignature,spelling);
+  check(qaFixture.qaBody.querySelector('[data-cat-bridge-warning] .type-column')?.textContent==='Spelling',
+    'Indicate the exact QA finding in Phrase without activating it');
+  adapter.clearReveal('6');
+  check(!qaFixture.qaBody.querySelector('[data-cat-bridge-warning]'),'Clear the previous warning highlight');
   await reject(()=>adapter.ignoreVerifiedIssue({...spelling,id:'5'}),'Reject a warning addressed by its row serial');
   const ignoredGroup=await adapter.ignoreVerifiedIssue(spelling);
   check(ignoredGroup.issues[1].ignored && !ignoredGroup.issues[0].ignored && !ignoredGroup.issues[2].ignored,

@@ -1,5 +1,5 @@
 {
-  "manifest_version":3,"name":"CAT Bridge","version":"0.9.7","description":"Review and confirm translations in Phrase, research references, and verify fixes with native QA.",
+  "manifest_version":3,"name":"CAT Bridge","version":"0.9.8","description":"Review and confirm translations in Phrase, research references, and verify fixes with native QA.",
   "minimum_chrome_version":"114",
   "permissions":["activeTab","scripting","sidePanel"],"host_permissions":["http://127.0.0.1:8765/*","https://editor.memsource.com/*","https://cloud.memsource.com/*"],
   "content_scripts":[{"matches":["https://editor.memsource.com/twe/translation/job/*"],"js":["core.js","phrase.js","content.js"],"all_frames":true,"run_at":"document_idle"},{"matches":["https://editor.memsource.com/twe/translation/job/*"],"js":["phrase-state.js"],"all_frames":true,"world":"MAIN","run_at":"document_idle"}],

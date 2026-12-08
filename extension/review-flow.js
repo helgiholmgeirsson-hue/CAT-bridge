@@ -64,7 +64,9 @@ function renderRunSummary() {
 
 async function resolveReviewItem(run,id) {
   if (!reviewCurrent(run)) return;
-  const row=await rpc('reveal',{id});
+  const saved=snap.segments.find(r=>r.id===id);
+  if (!saved) throw Error('This segment is outside the current Phrase view.');
+  const row=await rpc(saved.nativeId?'row':'reveal',{id,position:saved.position});
   if (!reviewCurrent(run)) return;
   const q=run.questions.get(id);
   const title=q?.prompt||'What should CAT Bridge use for segment '+id+'?';
@@ -74,6 +76,7 @@ async function resolveReviewItem(run,id) {
     run.questions.delete(id);run.held.delete(id);run.asked.delete(id);
     run.heldEdits.delete(id);
     const qa=run.baseline?.baseline.issues.some(entry=>entry.id===id && substantiveQA(entry))?run.baseline:null;
+    run.instructionScope=new Set([id]);
     return startJobReview('Review this segment using the translator’s decision. Question: '+title+' Answer: '+answer,[row],qa,run);
   };
   const actions=(q?.choices||[]).map(label=>({label,run:()=>reply(label)}));
@@ -83,13 +86,10 @@ async function resolveReviewItem(run,id) {
   const issue=run.lastQA && openRowWarnings(run.lastQA,row)[0];
   if (issue) {
     const edit={id,before:row,qaIssue:issue,qaReview:{baseline:run.lastQA}};
-    let notice='';
-    try {await goToWarning(issue);} catch { notice=' The exact warning could not be highlighted in Phrase.'; }
-    if (!reviewCurrent(run)) return;
-    setQuestion({qaEdit:edit,title:issue.message+' · segment '+id,detail:(run.held.get(id)||'')+notice,reply,
+    setQuestion({qaEdit:edit,title:issue.message+' · segment '+id,detail:run.held.get(id)||'',reply,
       actions:[...warningActions(run,edit),...actions],cancelLabel:'Skip',onCancel:()=>skipFinding(run,edit)});
   } else {
-    setQuestion({title,detail:'Segment '+id+' · '+(run.held.get(id)||'')+' Reply in the conversation.',reply,actions,
+    setQuestion({title,segment:{id,before:row},detail:'Segment '+id+' · '+(run.held.get(id)||'')+' Reply in the conversation.',reply,actions,
       cancelLabel:'Leave open',onCancel:()=>askOutstanding(run)});
   }
 }
@@ -252,8 +252,6 @@ async function receiveReviewBatch(plan,response) {
     if (plan.qaReview && issue) {
       const row=plan.rows.find(r=>r.id===issue.id);
       const edit={id:row.id,before:row,qaIssue:issue,qaReview:plan.qaReview};
-      try {await goToWarning(issue);} catch {await rpc('reveal',{id:row.id,position:row.position});}
-      if (!reviewCurrent(run)) return;
       const dispose=async action=>{
         run.pending.unshift(...plan.rows.filter(r=>r.id!==row.id));
         return action();
@@ -263,7 +261,8 @@ async function receiveReviewBatch(plan,response) {
         cancelLabel:'Skip',onCancel:()=>dispose(()=>skipFinding(run,edit))});
       return event('Waiting for your decision on segment '+row.id+'.');
     }
-    setQuestion({title:q.prompt,detail:response.answer||'',reply,
+    const single=plan.rows.length===1 ? plan.rows[0] : null;
+    setQuestion({title:q.prompt,segment:single ? {id:single.id,before:single} : null,detail:response.answer||'',reply,
       actions:q.choices.map(label=>({label,run:()=>reply(label)})),cancelLabel:'Leave open',
       onCancel:()=>receiveReviewBatch(plan,{answer:q.prompt,reviews:plan.rows.map(row=>({id:row.id,decision:'open',reason:q.prompt}))})});
     return event('Waiting for your answer.');
@@ -283,6 +282,11 @@ async function receiveReviewBatch(plan,response) {
       showProposals();
       event(proposals.length+' target'+(proposals.length===1?'':'s')+' ready to review.');
       return;
+    }
+    if (run.stage==='qa' && run.refreshingSuggestions) {
+      run.stage='awaitingQA';
+      showStage(run,'QA suggestions refreshed','The remaining findings are available in Phrase.');
+      return askOutstanding(run);
     }
     return run.stage==='qa'?finishHandoff(run,run.baseline.baseline):afterReview(run);
   }
@@ -619,12 +623,13 @@ async function checkOpenSuggestions() {
     const ids=new Set(obsolete.map(edit=>edit.id));
     proposals=proposals.filter(edit=>!ids.has(edit.id));
     for (const id of ids) {
-      run.held.set(id,'Edited in Phrase. Refresh Discovery to review the saved target.');
+      run.held.set(id,'Edited in Phrase. Refresh suggestions to review the saved target.');
       decisionCache.delete(id);run.ready.delete(id);selectedProposals.delete(id);
     }
     snap.segments=snap.segments.map(row=>visible.get(row.id)||row);
+    run.needsRefresh=true;
     showProposals();renderRunSummary();
-    event('A target was edited in Phrase. Refresh Discovery to review the saved text.');
+    event('A target changed in Phrase. Refresh suggestions to review the saved text.','waiting');
   } catch { /* Transient tab changes are handled by attachment and the next snapshot. */ }
   finally { checkingSuggestions=false; }
 }

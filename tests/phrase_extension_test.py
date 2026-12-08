@@ -243,6 +243,7 @@ def run_in_chromium(token):
                 # The Side Panel's document runs beside the foreground job in Chrome.
                 # Invoke the same handler from a background extension page in the test.
                 displayed_job.bring_to_front()
+                expect(locator).to_be_enabled(timeout=12000)
                 locator.evaluate('(element) => element.click()')
 
             def send(text):
@@ -389,7 +390,10 @@ def run_in_chromium(token):
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#confirmed')).to_have_text('3')
-            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            expect(panel.locator('#referencePrompt')).to_be_visible()
+            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#attach')).to_be_enabled()
+            expect(panel.locator('#reviewHistory')).to_be_visible()
             panel_click(panel.locator('#changeHistory > summary'))
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
@@ -480,6 +484,8 @@ def run_in_chromium(token):
             panel_click(panel.locator('[data-tab="discovery"]'))
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.',timeout=12000)
+            expect(panel.locator('#referencePrompt')).to_be_visible()
+            panel_click(panel.locator('#promptSkip'))
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review',timeout=12000)
             expect(panel.locator('#runDiscovery')).to_be_enabled()
             panel_click(panel.locator('[data-tab="segments"]'))
@@ -534,14 +540,29 @@ def run_in_chromium(token):
             expect(panel.locator('#proposalView')).to_be_visible()
             expect(panel.locator('#proposalTarget3')).to_have_count(0)
             expect(panel.locator('#applySuggestion')).to_be_enabled()
+            expect(panel.locator('#qaTask')).to_be_hidden()
+            expect(panel.locator('#previewTask')).to_be_hidden()
+            expect(trial.frame_locator('iframe').locator('#translation-table-virtual-scroll')).to_have_attribute('data-cat-bridge-review','1')
+            original_size=panel.viewport_size
+            panel.set_viewport_size({'width':350,'height':590})
+            assert panel.evaluate("""() => {
+                const rect=id=>document.getElementById(id).getBoundingClientRect();
+                return rect('applySuggestion').top>=rect('conversation').top &&
+                    rect('skipSuggestion').bottom<=rect('composer').top &&
+                    rect('proposalView').top>=rect('applySuggestion').bottom;
+            }""")
+            panel.set_viewport_size(original_size)
             assert trial.frames[1].evaluate('phraseState.counters.opened')==0
             panel_click(panel.locator('#applySuggestion'))
             expect(panel.locator('#proposalTarget2')).to_have_value('Gratis returnering inden for 30 dage.',timeout=12000)
             assert trial.frames[1].evaluate('fixture.rows[0].confirmed') is True
             trial.frames[1].evaluate("fixture.rows[1].target='Gratis returnering inden for 30 dage.';fixture.populate()")
-            panel_click(panel.locator('#refreshDiscovery'))
+            panel.locator('#editReviewMode').evaluate("select=>select.value='automatic'")
+            panel_click(panel.locator('#refreshSuggestions'))
             expect(panel.locator('#proposalTarget2')).to_have_count(0)
             expect(panel.locator('#questionTitle')).to_contain_text('need no edits',timeout=12000)
+            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            assert trial.frames[1].evaluate('Boolean(fixture.rows[1].confirmed)') is False
             assert trial.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
             print('Writable New job prepared two justified targets automatically, kept the third, confirmed the first and respected a saved manual edit.')
             # One Phrase-marked group, three different originals, one keep verdict.
