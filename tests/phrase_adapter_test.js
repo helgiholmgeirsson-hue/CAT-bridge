@@ -484,8 +484,10 @@ async function testPhraseAdapter() {
   await reject(() => adapter.goToQAIssue({...qa.issues[0], message:'Stale warning'}), 'Reject an outdated warning');
   await adapter.goToQAIssue(qa.issues[0]);
   check(scroller.querySelector('.twe_active .twe_position')?.textContent === '3', 'Open the warning’s segment');
+  qaFixture.qaBody.querySelector('table').setAttribute('aria-rowcount','4');
+  check(adapter.qa().listed===3 && adapter.qa().issues.length===2,'Recognize an unmounted QA result');
   const allQA = await adapter.loadMoreQA();
-  check(allQA.issues.length === 3 && !allQA.more, 'Load additional warnings via Phrase');
+  check(allQA.issues.length === 3 && allQA.listed===3 && !allQA.more, 'Load additional warnings via Phrase');
   const ignore=qaFixture.qaBody.querySelector('[data-qa-ignore-state="is-not-ignored"]');
   ignore.addEventListener('click',()=>ignore.setAttribute('data-qa-ignore-state','is-ignored'));
   await reject(()=>adapter.ignoreVerifiedIssue({...qa.issues[0],message:'Changed'}),'Reject an altered exception');

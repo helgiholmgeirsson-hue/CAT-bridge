@@ -893,8 +893,11 @@
       const pending = body?.matches('[aria-busy="true"]') || [...(body?.querySelectorAll('[aria-busy="true"],[role="progressbar"]') || [])]
         .some(node => node.getClientRects().length);
       const ready = !pending && (entries.some(item => item.issue.id && item.issue.type) || Boolean(noWarnings));
+      const table = panel.querySelector('#qa-results-table');
+      const declared = Number(table?.getAttribute('aria-rowcount') || 0);
+      const missing = Number.isSafeInteger(declared) ? Math.max(0,declared-(table?.rows?.length || 0)) : 0;
       return {
-        issues: entries.map(entry => entry.issue), listed: entries.length,
+        issues: entries.map(entry => entry.issue), listed: entries.length+missing,
         more: Boolean(moreQAButton(panel)), panelOpen: true, ready,
       };
     }
@@ -954,12 +957,12 @@
         const panel = qaPanel();
         const button = panel && moreQAButton(panel);
         if (!button) throw Error('Phrase has no available Show more control.');
-        const before = qa().listed;
+        const before = qa().issues.length;
         button.click();
         const results = await waitFor(() => {
           requireQAPanel(panel);
           const current = qa();
-          return current.listed > before ? current : null;
+          return current.issues.length > before ? current : null;
         }, 10000);
         if (!results) throw Error('Phrase did not show additional warnings. Use Read QA list to refresh.');
         return results;

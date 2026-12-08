@@ -240,9 +240,9 @@ def run_in_chromium(token):
                 locator.evaluate('(element) => element.click()')
 
             def send(text):
-                job.bring_to_front()
+                displayed_job.bring_to_front()
                 panel.locator('#message').fill(text)
-                job.bring_to_front()
+                displayed_job.bring_to_front()
                 panel_click(panel.locator('#send'))
 
             def record(name):
