@@ -572,8 +572,9 @@ def run_in_chromium(token):
             expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
             assert native.evaluate("state.threads.get('two').status.name")=='resolved'
             native.evaluate("fixture.rows[3].target='Gratis fragt ved køb over 50 €?';fixture.populate()")
-            panel.locator('#editReviewMode').select_option('automatic')
-            panel_click(panel.locator('#qaTask'))
+            send('Use fully automatic mode')
+            expect(panel.locator('#editReviewMode')).to_have_value('automatic')
+            send('Resolve QA issues and comments')
             expect(example.frame_locator('iframe').locator('[data-position="3"] .twe_target .te_text_container')).to_have_text('Gratis fragt ved køb over 50 €.',timeout=30000)
             expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
             assert native.evaluate("fixture.rows[3].confirmed && document.querySelector('#job-status-button').textContent==='New'")
@@ -583,6 +584,16 @@ def run_in_chromium(token):
             expect(panel.locator('#event')).to_contain_text('Restored the original',timeout=20000)
             assert native.evaluate("fixture.rows.slice(0,3).map(r=>[r.target,r.confirmed])")==[
                 ['Shop t-shirts',False],['Shop T-shirts',False],['Shop tees',False]]
+            native.evaluate("""() => {
+                for (const [id,seg,text] of [['pending',3,'Has the client approved the €50 threshold?'],['other',0,'Check the collection name.']])
+                  state.threads.set(id,{id,references:{segmentId:'segment:'+seg},status:{name:'unresolved'},comments:[{id,text}]});
+            }""")
+            send('Resolve the comment on segment 4')
+            expect(panel.locator('#questionTitle')).to_have_text('Has the client approved the €50 threshold?',timeout=15000)
+            assert native.evaluate("state.threads.get('pending').status.name")=='unresolved'
+            panel_click(panel.get_by_role('button',name='Client approved €50',exact=True))
+            expect(panel.locator('#event')).to_have_text('Verified comment resolution on segment 4.',timeout=15000)
+            assert native.evaluate("state.threads.get('other').status.name")=='unresolved'
             print('Verified three repetition originals, an unchanged peer, partial propagation, multi-pass native QA, and checked comment closure with a translator decision.')
 
 

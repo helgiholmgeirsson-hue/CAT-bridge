@@ -1978,14 +1978,32 @@ function captureEditorScope() {
   return {tab, view:snap.viewSignature, rows, selected:chosen(), applied};
 }
 
-async function resolveSegmentComment(row) {
+async function resolveSegmentComment(row,markResolved=false) {
   if (!row?.nativeId || row.readOnly!==false || row.locked!==false) throw Error('Choose a writable segment with a Phrase comment.');
   const threads=await rpc('comments',{id:row.id});
   if (!threads.length) return event('No open Phrase comments on segment '+row.id+'.');
   const resolve=async thread=>{
-    await rpc('resolveComment',{before:row,threadId:thread.threadId,expectedThread:thread});
-    setQuestion(null);
-    event('Comment resolved on segment '+row.id+'.');
+    if (markResolved) {
+      await rpc('resolveComment',{before:row,threadId:thread.threadId,expectedThread:thread});
+      setQuestion(null);
+      return event('Comment resolved on segment '+row.id+'.');
+    }
+    const previous=reviewRun;
+    const run=newReview($('editReviewMode').value);
+    run.selectedScope=new Set([row.id]);
+    reviewRun=run;
+    const finish=async()=>{
+      if (!reviewCurrent(run)) return;
+      const currentThreads=await rpc('comments',{id:row.id});
+      if (!reviewCurrent(run)) return;
+      const open=currentThreads.some(t=>t.threadId===thread.threadId);
+      reviewRun=previous;
+      if (previous && reviewCurrent(previous)) checkHandoff(previous,snap);
+      proposals=proposals.filter(edit=>C.same(edit.before,snap.segments.find(r=>r.id===edit.id)));
+      setQuestion(null);render();
+      event(open?'The discussion on segment '+row.id+' is still open.':'Verified comment resolution on segment '+row.id+'.');
+    };
+    if (!(await reviewOpenComments(run,null,snap,finish,thread.threadId))) return finish();
   };
   if (threads.length===1) return resolve(threads[0]);
   setQuestion({title:'Which comment should I resolve?',actions:threads.map(thread=>({
@@ -2161,7 +2179,8 @@ async function send(preview=false) {
   }
   if (/^(?:refresh|rescan|repeat|rerun)(?: the)? (?:discovery|editor|document|job)$/.test(command)) return runDiscovery();
   if (/^(?:(?:run|start) )?(?:(?:basic )?discovery|discover)$/.test(command)) return runDiscovery();
-  if (/^(run|start) (?:(?:native|phrase) )?(qa|quality assurance)$/.test(command)) {
+  if (/^(run|start) (?:(?:native|phrase) )?(qa|quality assurance)$/.test(command) ||
+      /^(?:resolve|fix|review|handle) (?:all |the )?(?:phrase )?(?:qa (?:issues|findings|warnings)(?: and (?:open )?comments)?|(?:open )?comments and qa (?:issues|findings|warnings))$/.test(command)) {
     return runPhraseQA();
   }
   if (snap.demo && /^confirm all( segments)?$/.test(command)) return confirmDemo();
@@ -2179,15 +2198,22 @@ async function send(preview=false) {
     if (rows.some(row=>!row)) throw Error('A requested segment is outside this view. Refresh Discovery.');
     return reviewPhraseConfirmation(rows);
   }
+  const markResolved=command.match(/^mark (?:the )?(?:comment|thread) (?:on |in |for )?segment #?(\d+) (?:as )?resolved$/);
+  if (markResolved && snap.nativePhrase) return resolveSegmentComment(snap.segments.find(r=>r.id===markResolved[1]),true);
   const resolve=command.match(/^resolve (?:the )?(?:(comment|thread|warning|qa issue) (?:on |in |for )?)?segment #?(\d+)$/);
   if (resolve && snap.nativePhrase) {
     const row=snap.segments.find(r=>r.id===resolve[2]);
     if (!row) throw Error('That segment is outside this view.');
     const showComments=()=>resolveSegmentComment(row);
+    const checkQA=()=>{
+      const run=newReview($('editReviewMode').value);
+      run.selectedScope=new Set([row.id]);
+      return runPhraseQA(undefined,run);
+    };
     if (['comment','thread'].includes(resolve[1])) return showComments();
-    if (resolve[1]) return runPhraseQA();
+    if (resolve[1]) return checkQA();
     return setQuestion({title:'What should I resolve on segment '+row.id+'?',actions:[
-      {label:'Phrase comment',run:showComments},{label:'QA finding',run:()=>runPhraseQA()}]});
+      {label:'Phrase comment',run:showComments},{label:'QA finding',run:checkQA}]});
   }
   if (/^(clear filters?|show all)[.!]?$/.test(lower)) {
     snap=await rpc('filter',{clear:true});

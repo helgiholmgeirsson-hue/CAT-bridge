@@ -3,7 +3,7 @@ function commentStamp(thread) {
   return JSON.stringify([thread.display,thread.state,thread.comments.map(c=>[c.id,c.text,c.created])]);
 }
 
-async function reviewOpenComments(run,qa,view,resume) {
+async function reviewOpenComments(run,qa,view,resume,onlyThread=null) {
   if (!reviewCurrent(run)) return true;
   if (!view.nativePhrase || !view.segments.some(row=>row.nativeId)) {
     if (view.nativePhrase) run.held.set('comments','Phrase discussion access could not be verified.');
@@ -23,6 +23,7 @@ async function reviewOpenComments(run,qa,view,resume) {
   const liveKeys=new Set(threads.map(t=>'comment:'+t.threadId));
   for (const key of run.held.keys()) if (key.startsWith('comment:') && !liveKeys.has(key)) run.held.delete(key);
   for (const thread of threads) {
+    if (onlyThread && thread.threadId!==onlyThread) continue;
     const id=String(thread.display), key='comment:'+thread.threadId;
     const row=view.segments.find(r=>r.id===id);
     if (!row?.nativeId || row.readOnly!==false || row.locked!==false || run.selectedScope && !run.selectedScope.has(id)) {
@@ -46,7 +47,7 @@ async function reviewOpenComments(run,qa,view,resume) {
       const live=await rpc('scan');
       if (!reviewCurrent(run) || live.viewSignature!==run.view) return;
       snap=live;
-      if (!(await reviewOpenComments(run,latestQA,live,resume))) return resume(latestQA);
+      if (!(await reviewOpenComments(run,latestQA,live,resume,onlyThread))) return resume(latestQA);
     };
     const plan=makeRequest('Assess this open Phrase discussion against the saved target and the project instructions.',[row],'api');
     const answer=run.commentAnswers.get(key);

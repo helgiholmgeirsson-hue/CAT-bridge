@@ -89,9 +89,9 @@ EDITOR_TOOLS = {
     tool['name']: tool for tool in (
         editor_tool('open_phrase_segment', 'Reveal one explicitly requested segment in Phrase.',
                     {'id': {'type': 'string', 'description': 'The segment number.'}}),
-        editor_tool('run_phrase_qa', 'Start a new native QA scan in the attached Phrase job.', {}),
+        editor_tool('run_phrase_qa', 'Run native Phrase QA and handle findings and open discussions according to the working mode.', {}),
         editor_tool('refresh_phrase_discovery', 'Refresh the attached job and its evidence after a saved manual edit.', {}),
-        editor_tool('resolve_phrase_comment', 'Resolve an explicitly requested comment on a specific segment. The extension identifies the actual thread.',
+        editor_tool('resolve_phrase_comment', 'Assess and address a requested discussion on one segment. The extension verifies the saved target or asks for the missing decision before resolving.',
                     {'id': {'type': 'string', 'description': 'The segment number.'}}),
         editor_tool('confirm_phrase_segments', 'Open confirmation review for precisely scoped Phrase segments.',
                     {'scope': {'type': 'string', 'enum': ['selected', 'applied', 'numbered']},
