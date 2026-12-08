@@ -460,14 +460,14 @@ def run_in_chromium(token):
             expect(listing.locator('#jobPart-Job99 .jobStatus')).to_have_text('Accepted')
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             new_job='https://cloud.memsource.com/web/job/NewTrial/translate'
-            new_frame=EDITOR_URL.replace('Job99','NewTrial')
+            new_frame=EDITOR_URL.replace('Job99','NewTrial')+'?memsourceServerUrl=https%3A%2F%2Fcloud.memsource.com&dc=eu&targetAccount=trial'
             frame_script=chr(10).join((ROOT/'tests'/name).read_text() for name in ('phrase_adapter_test.js','phrase_state_fixture.js'))
             frame_html='<body><script>'+frame_script+"""
               const fixture=mountPhraseFixture({count:3,cat:true});
               Object.assign(fixture.rows[0],{source:'View the size guide',target:''});
               Object.assign(fixture.rows[1],{source:'Free returns within 30 days.',target:'Gratis returnering inden for 14 dage.'});
               Object.assign(fixture.rows[2],{source:'Read more',target:'Læs mere'});
-              fixture.populate();document.title='Nordlys-en-da_dk-T.mxliff - CAT web editor';
+              fixture.populate();document.title='CAT_Bridge_Review_Test_EN-DA-en-da_dk-T.mxliff - CAT web editor';
               document.querySelector('.wf-chip').textContent='';
               document.querySelector('#job-status-button').textContent='New';
               const phraseState=installPhraseStateFixture(fixture,{steps:0,status:'NEW',legacy:false});
@@ -484,6 +484,7 @@ def run_in_chromium(token):
             expect(panel.locator('#proposalTarget1')).to_have_value('Se størrelsesguiden',timeout=15000)
             expect(panel.locator('#proposalView')).to_be_visible()
             expect(panel.locator('#proposalTarget3')).to_have_count(0)
+            expect(panel.locator('#applySuggestion')).to_be_enabled()
             assert trial.frames[1].evaluate('phraseState.counters.opened')==0
             panel_click(panel.locator('#applySuggestion'))
             expect(panel.locator('#proposalTarget2')).to_have_value('Gratis returnering inden for 30 dage.',timeout=12000)

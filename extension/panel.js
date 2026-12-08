@@ -964,6 +964,10 @@ function proposalIssue(edit,previewOnly=false) {
   if (edit.error) return edit.error;
   if (edit.decision==='exception') return 'Review the project exception.';
   const original=edit.qaReview ? {...edit.before,confirmed:false} : edit.before;
+  if (snap?.nativePhrase && !previewOnly && original.readOnly !== false) {
+    return original.readOnly === true ? 'Preview only · Phrase reports this target is read-only.'
+      : 'Preview only · CB could not verify write access. Open More → Refresh Discovery to check again.';
+  }
   if (!(snap?.demo ? eligible(original) : previewOnly ? C.phraseReviewable(original) : draftable(original))) return 'The segment is outside the editable scope.';
   try {
     C.validateReplacement(edit.target,original);
@@ -1401,7 +1405,7 @@ function renderProposal(edit,updateBatch) {
   function update() {
     const keep=edit.decision==='keep' && edit.target===edit.before.target;
     const problem=keep?'':proposalIssue(edit);
-    text(issue,(edit.before.readOnly!==false && snap.nativePhrase)?'Preview only · Phrase has not granted write access.':problem);
+    text(issue,problem);
     issue.hidden=!problem;
     why.querySelector('.original-suggestion').hidden=edit.target===edit.originalTarget;
     apply.hidden=keep;

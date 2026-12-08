@@ -81,6 +81,17 @@
   }
   function checkConfirm(now){if(!now||now.locked!==false||now.confirmed!==false||!now.target.trim()||now.tagged||hasTags(now.source)||hasTags(now.target))throw Error('Segment is locked, confirmed, empty, tagged, or status is unknown.');}
   function workflow(t){if(/\b(mtpe|mt post[- ]?edit(?:ing)?|machine translation post[- ]?editing|post[- ]?editing)\b/i.test(t))return 'MTPE';if(/\b(revision|review|proofreading)\b/i.test(t))return 'Revision';if(/\btranslation\b/i.test(t))return 'Translation';return 'Unknown';}
+  function editorIdentity(url) {
+    try {
+      const {origin, pathname, username, password} = new URL(url);
+      if (username || password || origin !== 'https://editor.memsource.com') return null;
+      const match = pathname.match(/^\/twe\/translation\/job\/([a-zA-Z0-9]+):([a-zA-Z0-9]+)\/?$/);
+      return match && {projectId: match[1], jobId: match[2]};
+    } catch {
+      return null;
+    }
+  }
+
   function allowedURL(s){try{const u=new URL(s);return (u.protocol==='https:'&&/(^|\.)(phrase\.com|memsource\.com)$/i.test(u.hostname))||(u.origin==='http://127.0.0.1:8765'&&u.pathname==='/demo');}catch{return false;}}
-  const api={fields,same,hasTags,changeRange,expectedTarget,protectedText,validateReplacement,checkUpdate,phraseReviewable,repetitionPeers,phraseDraftable,phraseConfirmable,checkConfirm,workflow,allowedURL}; if(typeof module!=='undefined')module.exports=api;else root.CATCore=api;
+  const api={fields,same,hasTags,changeRange,expectedTarget,protectedText,validateReplacement,checkUpdate,phraseReviewable,repetitionPeers,phraseDraftable,phraseConfirmable,checkConfirm,workflow,editorIdentity,allowedURL}; if(typeof module!=='undefined')module.exports=api;else root.CATCore=api;
 })(globalThis);

@@ -4,6 +4,7 @@ assert(C.checkUpdate(base,{...base},'Gem nu'));
 for(const change of [{locked:true},{locked:null},{confirmed:true},{confirmed:null},{tagged:true},{target:'changed'}])assert.throws(()=>C.checkUpdate(base,{...base,...change},'Gem nu'));
 assert.throws(()=>C.checkUpdate(base,base,'{1>Gem<1}'));assert.throws(()=>C.checkConfirm({...base,target:''}));assert.throws(()=>C.checkConfirm({...base,tagged:true}));assert.equal(C.workflow('MT Post-Editing'),'MTPE');assert.equal(C.workflow('Revision'),'Revision');assert.equal(C.workflow('Unrecognized'),'Unknown');assert(C.allowedURL('https://cloud.memsource.com/web/editor'));assert(!C.allowedURL('https://phrase.com.evil.example'));assert(!C.allowedURL('https://evilphrase.com'));assert(!C.allowedURL('http://phrase.com'));assert(C.allowedURL('http://127.0.0.1:8765/demo'));console.log('Core validation tests passed.');
 
+globalThis.CATCore=C;
 require('../extension/phrase.js');
 require('../extension/phrase-connection.js');
 const P=globalThis.CATPhrase;
@@ -26,6 +27,34 @@ assert(!C.phraseDraftable({...base,readOnly:true},'Accepted'));
 const {readFileSync}=require('node:fs');
 const {runInNewContext}=require('node:vm');
 const contentScript=readFileSync(require.resolve('../extension/content.js'),'utf8');
+
+// The sender URL includes the editor query even though its authenticated job is in the path.
+function testWorkerRouting() {
+  let listener;
+  const calls = [];
+  runInNewContext(readFileSync(require.resolve('../extension/worker.js'),'utf8'), {
+    CATCore:C, importScripts(){}, phraseStateCommand(){}, console,
+    chrome:{
+      sidePanel:{setPanelBehavior:async()=>{}},
+      scripting:{executeScript:async spec=>{calls.push(spec);return [{result:{}}];}},
+      runtime:{id:'fixture',onMessage:{addListener:fn=>{listener=fn;}}},
+    },
+  });
+  const sender={id:'fixture',tab:{id:tab.id,active:true},frameId:2,documentId:'correct',
+    url:frame+'?memsourceServerUrl=https%3A%2F%2Fcloud.memsource.com&dc=eu&targetAccount=trial#editor'};
+  const message={cat:true,op:'phraseStateCommand',method:'update',jobId:'Job42',args:{}};
+  for (const url of [frame.replace('Job42','Job77'),frame.replace('Project1:', 'wrong/path/'),
+    frame.replace('editor.memsource.com','editor.memsource.com.example.net'),frame.replace('https:', 'http:')]) {
+    assert.equal(listener(message,{...sender,url},()=>{}),undefined);
+  }
+  listener(message,{...sender,tab:{id:tab.id,active:false}},()=>{});
+  assert.equal(calls.length,0);
+  assert.equal(listener(message,sender,()=>{}),true);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].target.documentIds[0],sender.documentId);
+  assert.equal(calls[0].args[2],message.jobId);
+}
+testWorkerRouting();
 
 function probeEditor(referrer, parentIsTop=true) {
   const top={};

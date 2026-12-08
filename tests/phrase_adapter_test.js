@@ -355,6 +355,11 @@ async function testPhraseAdapter() {
   check(mounted.workflow === 'MTPE' && mounted.workflowLabel === 'MT Post-Editing'
     && mounted.sourceLang === 'en' && mounted.targetLang === 'da-dk', 'Read native Phrase metadata');
   const workflowLabel = document.querySelector('.wf-chip');
+  const title = document.title;
+  document.title = 'CAT_Bridge_Review_Test_EN-DA-en-da_dk-T.mxliff';
+  workflowLabel.textContent = '';
+  check(adapter.snapshot().workflow === 'Translation', 'Read the final language pair and workflow from the test filename');
+  document.title = title;
   workflowLabel.textContent = 'Translation';
   document.querySelector('#filter-text-target').placeholder = 'Filter target (de-de)';
   check(adapter.snapshot().workflow === 'Translation' && adapter.snapshot().targetLang === 'de-de',

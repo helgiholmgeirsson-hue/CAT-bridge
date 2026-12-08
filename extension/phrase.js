@@ -5,16 +5,7 @@
   const catResultsSelector = '.twe_cat_table tr[data-type]';
   const shellOrigin = 'https://cloud.memsource.com';
 
-  function editorIdentity(url) {
-    try {
-      const {origin, pathname} = new URL(url);
-      if (origin !== 'https://editor.memsource.com') return null;
-      const match = pathname.match(/^\/twe\/translation\/job\/([a-zA-Z0-9]+):([a-zA-Z0-9]+)\/?$/);
-      return match && {projectId: match[1], jobId: match[2]};
-    } catch {
-      return null;
-    }
-  }
+  const editorIdentity = Core.editorIdentity;
 
   function shellJobId(url) {
     try {
@@ -37,7 +28,7 @@
 
   function editorMetadata(doc) {
     const name = doc.title.replace(/\s+-\s+(CAT web editor|Editor for Web)$/i, '');
-    const parts = name.match(/-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z0-9_-]+)\.mxliff$/i);
+    const parts = name.match(/^(?:.*-)?([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z]{2,3}(?:_[a-z0-9]{2,8})*)-([a-z0-9_-]+)\.mxliff$/i);
     const step = parts?.[3]?.toUpperCase();
     const workflowLabel = doc.querySelector('#navbar-header-container .wf-chip')?.textContent.trim() ?? '';
     const inferredWorkflow = step === 'T' ? 'Translation' : /^(MTP|MTPE)$/.test(step ?? '') ? 'MTPE' : /^R\d*$/.test(step ?? '') ? 'Revision' : 'Unknown';
@@ -349,7 +340,7 @@
         repetitionGroup:raw.group,repException:raw.exception,context:raw.context,notes:raw.notes || []};
     }
     function safeDom(rows) {
-      return nativeCommand ? rows.map(row => ({...row,readOnly:null})) : rows;
+      return nativeCommand ? rows.map(row => ({...row,readOnly:row.readOnly === true ? true : null})) : rows;
     }
     async function stateView(view) {
       if (!nativeCommand) return null;
