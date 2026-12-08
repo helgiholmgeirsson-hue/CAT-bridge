@@ -1,4 +1,4 @@
-# CAT Bridge 0.9.5
+# CAT Bridge 0.9.6
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 
@@ -34,7 +34,7 @@ Keep the Phrase tab visible while CAT Bridge operates the editor. Discovery read
 
 ## Review and QA
 
-Choose the suggested translation, MTPE or revision task, or type an instruction in **Ask about something**. The AI linguist chat stays at the bottom. Focus the field to expand it or open **Conversation** to read earlier messages. Enter sends a message and Shift+Enter adds a line. You can revoke the AI processing terms in **Settings**.
+Choose the suggested translation, MTPE or revision task, or type an instruction in **How can I help?**. The AI linguist chat stays at the bottom. Focus the field to expand it or open **Conversation** to read earlier messages. Enter sends a message and Shift+Enter adds a line. You can revoke the AI processing terms in **Settings**.
 
 The [startup brief](backend/editor_brief.py) accompanies each AI request. It explains the assigned linguist’s role, how to use the job’s references, what counts as a justified edit, and how to report Phrase actions. Each request also includes the applicable job evidence and separate coverage for the editor scan and reference search. Expand **Why** to see each proposal’s reason and verified excerpts with their source and line where available.
 
@@ -53,6 +53,8 @@ After sign-in and Discovery, **Not now** continues directly to suggestions. Choo
 **Apply & confirm** saves the original locally, verifies the written target, then confirms the segment. **Change history → Restore original** restores the target and its recorded confirmation state, including observed repetitions that Phrase changed along with it. Confirmation can propagate to repetitions and write to a writable translation memory. Restore recovers recorded editor targets and their confirmation state. A translation already written to the project memory may remain there. If the live target has since changed, review it against the original before restoring. Expand **Compare targets** to reopen an edited row and inspect its original **Why**. Use **Clear history** in the same panel to remove the saved copies for the job. For a draft, **Confirm selected** and **Confirm applied edits** are still available.
 
 **Run Phrase QA** uses the warnings pane inside Phrase. CAT Bridge reads the findings, loads additional results when available, and prepares eligible target fixes. After applying QA fixes, it reruns Phrase QA and verifies the result before confirming the affected targets. A warning can be accepted as a project exception when CAT Bridge can cite the exact supporting project rule or approved term and verify the native Ignore action after a rerun. Unresolved and newly flagged work stays available in Phrase. QA can correct already confirmed targets. Edits to text beside known inline tags are available when the exact bounded change preserves the tags. Locked, read-only and incompatible rows remain available as Discovery context. **Ready for your review** requires full coverage of the job, confirmed targets and no unresolved findings.
+
+During QA, **Apply fix & confirm** writes a proposed target and checks it in Phrase. **Ignore** marks one native finding. **Ignore all identical** shows the count of eligible findings with matching text, value and context. **Skip** keeps a finding open for this session and moves to the next one. Changed text is reviewed again. Phrase permissions control which findings can be ignored. The final review reports skipped findings and lets you return to Jobs.
 
 In chat, **Resolve QA issues and comments** starts Phrase QA and follows up on open findings and discussions using the current working mode. **Resolve the comment on segment 4** checks what the commenter requested against the saved target and asks for a decision if needed. If you have already handled the request yourself, **Mark the comment on segment 4 as resolved** closes the chosen thread and verifies its status in Phrase.
 

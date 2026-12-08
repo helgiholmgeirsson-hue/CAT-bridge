@@ -267,7 +267,7 @@ def run_in_chromium(token):
             expect(editor.locator('#job-status-button')).to_have_text('Accepted')
             expect(panel.locator('#referencePrompt')).to_be_visible()
             expect(panel.locator('#linguistIntro')).to_be_hidden()
-            expect(panel.locator('#message')).to_have_attribute('placeholder', 'Ask about something')
+            expect(panel.locator('#message')).to_have_attribute('placeholder', 'How can I help?')
             panel_click(panel.locator('#promptAdd'))
             panel_click(panel.locator('[data-tab="setup"]'))
             panel.locator('#token').fill(token)
@@ -595,6 +595,22 @@ def run_in_chromium(token):
             expect(panel.locator('#event')).to_have_text('Verified comment resolution on segment 4.',timeout=15000)
             assert native.evaluate("state.threads.get('other').status.name")=='unresolved'
             print('Verified three repetition originals, an unchanged peer, partial propagation, multi-pass native QA, and checked comment closure with a translator decision.')
+
+            # The current Jobs view can expose a filename control instead of an editor URL.
+            listing.bring_to_front()
+            listing.evaluate("""() => {
+              document.body.innerHTML='<table><thead><tr><th>Name</th><th>Status</th><th>Project</th></tr></thead><tbody></tbody></table>';
+              setTimeout(()=>{
+                document.querySelector('tbody').innerHTML='<tr><td><button>Spring banner.xlsx</button></td><td>Accepted</td><td>Catalog</td></tr><tr><td>Closed.xlsx</td><td>Completed</td><td>Catalog</td></tr>';
+                document.querySelector('td button').onclick=()=>document.body.dataset.opened='Spring banner.xlsx';
+              },400);
+            }""")
+            listing_id=panel.evaluate("async url=>(await chrome.tabs.query({url}))[0].id",LIST_URL)
+            native_jobs=panel.evaluate("async id=>CATJobList.load({id})",listing_id)
+            assert [item['name'] for item in native_jobs]==['Spring banner.xlsx']
+            listing.bring_to_front()
+            panel.evaluate("([id,key])=>CATJobList.open({id},key)",[listing_id,native_jobs[0]['id']])
+            expect(listing.locator('body')).to_have_attribute('data-opened','Spring banner.xlsx')
 
 
         finally:

@@ -4,7 +4,7 @@
 async function phraseStateCommand(method, args, expectedJob) {
   'use strict';
   try {
-  const VERSION = '0.9.5';
+  const VERSION = '0.9.6';
   class PhraseAdapterError extends Error {
     constructor(code, message, details) {
       super(message); this.name = 'PhraseAdapterError'; this.code = code;

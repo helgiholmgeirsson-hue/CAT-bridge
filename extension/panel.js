@@ -16,7 +16,7 @@ let question=null, backendConnection=null;
 let discovery=null, discoveryRunning=false, previewPending=false;
 let pendingQAIssue=null;
 let activeTool='chat', referencePrompt=false, qaRunning=false, discoveryTicket=0;
-let jobList=null, listVisible=false, listGeneration=0;
+let jobList=null, listVisible=false, listGeneration=0, listRetry=0;
 const reviewedJobs=new Set(), savedProposalDrafts=new Map();
 const selectedProposals=new Set();
 const appliedTargets=new Map();
@@ -187,6 +187,7 @@ function invalidate() {
   abort=null;
   setQuestion(null);
   selected.clear();
+  skippedWarnings.clear();
   history=[];
   appliedTargets.clear();
   viewAllProposals=false;
@@ -219,7 +220,6 @@ function invalidate() {
 }
 async function guard(fn) {
   if (busy) {
-    event('Another action is running. Stop or wait for it to finish.');
     return;
   }
   busy=true;
@@ -285,6 +285,7 @@ function isPhraseEditor(url) {
 
 async function showJobList(candidate) {
   const generation=++listGeneration;
+  clearTimeout(listRetry);
   if (tab || !listVisible) {
     invalidate();
     tab=null;
@@ -313,7 +314,10 @@ async function showJobList(candidate) {
     }
     event('Phrase job list read.');
   } catch (error) {
-    if (generation===listGeneration) text($('jobListStatus'),error.message||'Refresh when the job list is visible.');
+    if (generation===listGeneration) {
+      text($('jobListStatus'),error.message||'Waiting for the Phrase job table.');
+      listRetry=setTimeout(()=>{if (listVisible && generation===listGeneration && !busy) queueAutoAttach();},4000);
+    }
   }
 }
 async function backToJobs(reviewedId) {
@@ -336,7 +340,7 @@ async function finishReview(run) {
   const discussions=await rpc('openComments');
   if (!reviewCurrent(run)) return;
   if (discussions.length) {run.finalTargets=null;return runPhraseQA(undefined,run);}
-  await backToJobs(tab.jobId);
+  await backToJobs(run.leftOpen?undefined:tab.jobId);
 }
 set('backToJobs',backToJobs);
 set('refreshJobs',async()=>{
@@ -457,7 +461,7 @@ function renderTasks() {
   $('tasks').hidden=Boolean(question) || referencePrompt || discoveryRunning || (!snap?.nativePhrase && !snap?.demo);
   $('question').hidden=!question;
   $('attach').disabled=busy;
-  $('questionChoices').querySelectorAll('button').forEach(control=>control.disabled=busy);
+  $('questionChoices').querySelectorAll('button').forEach(control=>control.disabled=busy || control.dataset.unavailable==='true');
   $('message').disabled=!snap;
   $('send').disabled=busy || !snap;
   $('clearChat').disabled=busy || Boolean(question);
@@ -466,7 +470,7 @@ function renderTasks() {
   const choosing=Boolean(managed && !question && task && snap?.nativePhrase && !basicOnly && !workChosen);
   $('modeChoices').hidden=!choosing;
   $('editReviewMode').disabled=busy;
-  $('modeChoices').querySelectorAll('button').forEach(control=>control.disabled=busy);
+  $('modeChoices').querySelectorAll('button').forEach(control=>control.disabled=busy || control.dataset.unavailable==='true');
   text($('taskHeading'),choosing?'How would you like to work?':snap?.nativePhrase?'Review':'What would you like to do?');
   $('previewTask').hidden=!task||choosing;
   const hasReview=Boolean(task&&snap?.nativePhrase);
@@ -495,13 +499,17 @@ function setQuestion(next) {
   const title=$('questionTitle');
   text(title,next.title);
   text($('questionDetail'),next.detail);
-  for (const action of next.actions) actions.append(button(action.label,action.run,action.primary?'primary':undefined));
+  for (const action of next.actions) {
+    const control=button(action.label,action.run,action.primary?'primary':undefined);
+    if (action.disabled) {control.dataset.unavailable='true';control.title=action.reason||'';}
+    actions.append(control);
+  }
   actions.append(button(next.cancelLabel||'Cancel',async()=>{
     setQuestion(null);
     if (next.onCancel) return next.onCancel();
     event('Cancelled.');
   }));
-  actions.querySelectorAll('button').forEach(control=>control.disabled=busy);
+  actions.querySelectorAll('button').forEach(control=>control.disabled=busy || control.dataset.unavailable==='true');
   toggle('chat');
   if (next.inputLabel) field.focus();
   else title.focus();
@@ -1223,7 +1231,7 @@ function renderChangeHistory() {
 const separateRepetitions=new Set();
 function reviewedRepetitions(edit) {
   if (!edit.before?.nativeId || edit.qaReview || edit.decision!=='edit' || separateRepetitions.has(edit.id) ||
-      $('repetitionMode').value==='individual' || snap?.repetitionSettings?.autoPropagateRepetitions!==true) return [];
+      $('repetitionMode').value==='individual' || typeof snap?.repetitionSettings?.autoPropagateRepetitions!=='boolean') return [];
   const records=currentDiscovery()?.records || [];
   const evidenceShape=row=>{
     const record=records.find(r=>r.id===row.id);
@@ -1273,7 +1281,7 @@ function showProposals() {
   const changes=renderChangeHistory();
   $('openHistory').hidden=!changes || Boolean(question || referencePrompt);
   root.replaceChildren();
-  if (snap?.nativePhrase && canWritePhrase() && appliedTargets.size && !applying) {
+  if (snap?.nativePhrase && canWritePhrase() && appliedTargets.size && !applying && !reviewRun?.baseline && reviewRun?.mode!=='batch') {
     const confirmApplied=button('Confirm applied edits ('+appliedTargets.size+')',()=>reviewPhraseConfirmation([...appliedTargets.values()]));
     confirmApplied.id='confirmAppliedEdits';
     root.append(confirmApplied);
@@ -1327,6 +1335,17 @@ function showProposals() {
   updateBatch();
 }
 
+function appendWarningControls(parent,edit) {
+  const run=reviewRun;
+  for (const action of warningActions(run,edit)) {
+    const control=button(action.label,action.run,edit.decision==='exception' && action.label==='Ignore'?'primary':undefined);
+    control.disabled=Boolean(action.disabled);
+    if (control.disabled) control.title=action.reason;
+    parent.append(control);
+  }
+  parent.append(button('Skip',()=>skipFinding(run,edit)));
+}
+
 function renderProposal(edit,updateBatch) {
   const card=node('div',undefined,'proposal');
   if (edit.needsReferenceCheck) {
@@ -1346,9 +1365,9 @@ function renderProposal(edit,updateBatch) {
     return card;
   }
   if (edit.decision==='exception') {
-    card.append(node('strong','Project exception · segment '+edit.id),renderProposalReason(edit),
-      button('Accept exception',()=>acceptReviewException(edit),'primary'),
-      button('Show in Phrase',()=>goToWarning(edit.qaIssue)),button('Leave open',()=>leaveReviewOpen(edit)));
+    card.append(node('strong','Project exception · segment '+edit.id),renderProposalReason(edit));
+    appendWarningControls(card,edit);
+    card.append(button('Show in Phrase',()=>goToWarning(edit.qaIssue)));
     return card;
   }
   let checkbox;
@@ -1376,7 +1395,7 @@ function renderProposal(edit,updateBatch) {
   if (others.length) {
     const group=node('details');
     group.append(node('summary','Also appears in segments '+others.map(p=>p.id).join(', ')),
-      node('p','Phrase can copy this target when you confirm. CAT Bridge checks each occurrence.','sub'),
+      node('p',snap.repetitionSettings?.autoPropagateRepetitions?'Phrase can copy this target when you confirm. CAT Bridge checks each occurrence.':'Automatic propagation is off. CAT Bridge will apply and verify the agreed text in each listed segment.','sub'),
       button('Review separately',()=>{ for (const item of [edit,...others]) separateRepetitions.add(item.id);showProposals(); }));
     card.append(group);
   }
@@ -1391,7 +1410,7 @@ function renderProposal(edit,updateBatch) {
   label.htmlFor=input.id;
   const issue=node('p',undefined,'edit-error');
   issue.setAttribute('role','status');
-  const apply=button(snap.nativePhrase?'Apply & confirm':viewAllProposals||proposals.length===1?'Apply':'Apply & next',
+  const apply=button(edit.qaReview?'Apply fix & confirm':others.length?'Apply & confirm · '+(others.length+1)+' occurrences':snap.nativePhrase?'Apply & confirm':viewAllProposals||proposals.length===1?'Apply':'Apply & next',
     ()=>applyReviewEdits([edit]),'primary');
   if (!viewAllProposals) apply.id='applySuggestion';
   const actions=node('div',undefined,'toolbar');
@@ -1401,14 +1420,15 @@ function renderProposal(edit,updateBatch) {
     if (!edit.qaReview && C.phraseConfirmable(edit.before,snap.jobStatus)) {
       actions.append(button('Keep & confirm',()=>keepReviewTarget(edit)));
     }
-    actions.append(button('Leave open',()=>leaveReviewOpen(edit)));
+    if (edit.qaIssue && reviewRun) appendWarningControls(actions,edit);
+    else actions.append(button('Leave open',()=>leaveReviewOpen(edit)));
     const options=node('details',undefined,'edit-options');
     draftButton=button('Apply as draft',()=>applyReviewDraft(edit));
     options.append(node('summary','More'),draftButton);
-    actions.append(options);
+    if (!edit.qaIssue) actions.append(options);
     if (edit.qaIssue) actions.append(button('Show in Phrase',()=>goToWarning(edit.qaIssue)));
   }
-  if (!viewAllProposals && proposalCards().length>1) {
+  if (!edit.qaIssue && !viewAllProposals && proposalCards().length>1) {
     const skip=button('Skip',()=>{
       proposalIndex=(proposalIndex+1)%proposalCards().length;
       showProposals();
@@ -1422,6 +1442,10 @@ function renderProposal(edit,updateBatch) {
     text(issue,problem);
     issue.hidden=!problem;
     why.querySelector('.original-suggestion').hidden=edit.target===edit.originalTarget;
+    if (snap?.nativePhrase && !edit.qaReview) {
+      const count=reviewedRepetitions(edit).length+1;
+      text(apply,count>1?'Apply & confirm · '+count+' occurrences':'Apply & confirm');
+    }
     apply.hidden=keep;
     apply.disabled=applying||Boolean(problem)||keep;
     if (draftButton) draftButton.disabled=apply.disabled;
@@ -1465,7 +1489,7 @@ function revealCurrentSuggestion() {
   lastRevealedSuggestion=edit;
   const attached=tab;
   // Keep the card interactive. An immediate Apply waits for this read before writing.
-  const navigation=rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true}).catch(error=>{
+  const navigation=(edit.qaIssue ? goToWarning(edit.qaIssue) : rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true})).catch(error=>{
     if (tab!==attached || proposals[proposalIndex]!==edit) return;
     const details=$('proposals').querySelector('.segment-context');
     if (details) details.open=true;
@@ -1762,6 +1786,7 @@ async function verifyQAFixes(review,written) {
 
 async function runPhraseQA(onRead,existing) {
   qaRunning=true;
+  if (existing && reviewCurrent(existing)) showStage(existing,'Checking Phrase QA…');
   updateWorkSurface();
   try { return await runAndReviewQA(onRead,existing); }
   finally { qaRunning=false; updateWorkSurface(); }
@@ -2141,6 +2166,20 @@ async function startPreview() {
 async function send(preview=false) {
   const message=$('message').value.trim();
   if (!preview && !message) return;
+  if (!preview && reviewRun) {
+    const command=message.toLowerCase().replace(/^please /,'').replace(/[.!]$/,'');
+    const edit=question?.qaEdit || (!question && !viewAllProposals && proposalCards()[proposalIndex]);
+    if (edit?.qaIssue && /^(?:ignore(?: this(?: warning)?| all identical(?: warnings)?)?|skip(?: this(?: warning)?)?)$/.test(command)) {
+      $('message').value='';
+      const skip=command.startsWith('skip');
+      if (skip) return question?.qaEdit ? question.onCancel() : skipFinding(reviewRun,edit);
+      const group=command.includes('all identical');
+      const actions=question?.qaEdit ? question.actions : warningActions(reviewRun,edit);
+      const action=actions.find(a=>group ? a.label.startsWith('Ignore all identical (') : a.label==='Ignore');
+      if (!action || action.disabled) return event(group?'No eligible group of identical findings.':'Phrase does not offer Ignore for this warning.');
+      return action.run();
+    }
+  }
   if (!preview && question?.reply) {
     $('message').value='';
     return question.reply(message);
@@ -2297,6 +2336,7 @@ async function executeRequest(plan) {
     if (plan.reviewRun && reviewCurrent(plan.reviewRun)) {
       const run=plan.reviewRun;
       showStage(run,'Needs review','The AI service could not finish this batch. Your verified changes are saved.');
+      event('AI review paused. Retry this batch or continue with the other segments.');
       setQuestion({title:'Retry this review?',detail:error.message,
         actions:[{label:'Retry review',primary:true,run:()=>executeRequest(plan)},
           {label:'Leave these open and continue',run:()=>{setQuestion(null);return receiveReviewBatch(plan,{answer:'',reviews:[],proposals:[]});}}]});

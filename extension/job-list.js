@@ -10,40 +10,84 @@
   }
 
   // Runs in the web page's isolated world. Chrome serializes this function.
-  function readRows() {
+  async function readRows(openKey) {
     if (location.origin !== 'https://cloud.memsource.com' || !['/web/job2/list','/tms/job2/listManager'].includes(location.pathname.replace(/\/$/,''))) {
       throw Error('The Phrase job list is no longer open.');
     }
-    const table = document.querySelector('#job-list') || document.querySelector('tr[id^="jobPart-"]')?.closest('table')
-      || document.querySelector('a[href*="/web/job/"][href*="/translate"]')?.closest('table,[role="table"],[role="grid"]');
-    if (!table) throw Error('Open the jobs table in Phrase, then refresh the list.');
-    const jobs = [];
-    const seen=new Set();
-    for (const row of table.querySelectorAll('tr,[role="row"]')) {
-      const link=row.querySelector('a[href*="/web/job/"][href*="/translate"]');
-      const linked=link && new URL(link.href,location.href);
-      const id=/^jobPart-([A-Za-z0-9]+)$/.exec(row.id)?.[1] ||
-        (linked?.origin===location.origin && /^\/web\/job\/([A-Za-z0-9]+)\/translate\/?$/.exec(linked.pathname)?.[1]);
-      const status=row.querySelector('.jlc--job-status,.jobStatus,[data-column="status"]')?.textContent.trim();
-      const name=(row.querySelector('.jlc--file-info a.twe,.jlc--file-info a') || link)?.textContent.trim();
-      if (id && name && !seen.has(id) && (/^(Accepted|New|Assigned|In progress)$/i.test(status || '') || !status && linked)) {
-        seen.add(id);
-        jobs.push({id,name,project:row.querySelector('.jlc--project')?.textContent.trim() || ''});
+    const label = el => (el?.textContent || '').replace(/\s+/g,' ').trim();
+    const available = /^(accepted|new|assigned|in progress)$/i;
+    const closed = /^(completed|delivered|declined|cancelled|canceled|rejected)$/i;
+    function inspect() {
+      const docs=[document];
+      for (const frame of document.querySelectorAll('iframe')) {
+        try { if (frame.contentDocument) docs.push(frame.contentDocument); } catch { /* Cross-origin content is outside this list. */ }
       }
+      let loaded=false, unreadable=false;
+      const entries=[];
+      for (const doc of docs) for (const table of doc.querySelectorAll('table,[role="grid"],[role="table"]')) {
+        const headers=[...table.querySelectorAll('thead th,[role="columnheader"],tr:first-child th')];
+        const header = pattern => headers.findIndex(el=>pattern.test(label(el)));
+        const nameAt=header(/^(name|file|file name|filename|job name)$/i);
+        const statusAt=header(/^(job )?status$/i);
+        const projectAt=header(/^project$/i);
+        if (table.id!=='job-list' && nameAt<0 && !table.querySelector('tr[id^="jobPart-"],a[href*="/translate"]')) continue;
+        for (const row of table.querySelectorAll('tr,[role="row"]')) {
+          const cells=[...row.querySelectorAll('td,[role="cell"],[role="gridcell"]')];
+          if (!cells.length) continue;
+          const nameCell=row.querySelector('.jlc--file-info,[data-field="name"],[data-column="name"]') || cells[nameAt];
+          const link=row.querySelector('a[href*="/web/job/"][href*="/translate"]');
+          const file=nameCell?.querySelector('a.twe,a,[role="link"],button') || link || nameCell;
+          const status=label(row.querySelector('.jlc--job-status,.jobStatus,[data-column="status"],[data-field="status"]') || cells[statusAt]);
+          if (closed.test(status)) { loaded=true; continue; }
+          if (!available.test(status) && !(link && !status && statusAt<0)) continue;
+          loaded=true;
+          const url=link && new URL(link.href,location.href);
+          const id=(url?.origin===location.origin && /^\/web\/job\/([A-Za-z0-9_-]+)\/translate\/?$/.exec(url.pathname)?.[1]) ||
+            /^jobPart-([A-Za-z0-9_-]+)$/.exec(row.id)?.[1];
+          const name=label(file);
+          if (!name || !file) {unreadable=true;continue;}
+          const project=label(row.querySelector('.jlc--project,[data-field="project"]') || cells[projectAt]);
+          const identityCells=headers.flatMap((heading,index)=>/^(source|target|created|project #|job #)$/i.test(label(heading)) ? [label(cells[index])] : []);
+          const key=id || 'row:'+JSON.stringify([name,project,row.getAttribute('data-id')||'',...identityCells]);
+          entries.push({job:{id:key,name,project,native:!id},file});
+        }
+        if (/\b(no jobs(?: found)?|no matching jobs|no results found|no rows)\b/i.test(label(table))) loaded=true;
+      }
+      return {loaded,unreadable,entries};
     }
-    return jobs;
+    const until=Date.now()+10000;
+    let state=inspect();
+    while (!state.loaded && Date.now()<until && !openKey) {
+      await new Promise(resolve=>setTimeout(resolve,200));
+      state=inspect();
+    }
+    if (!state.loaded || state.unreadable) throw Error('Could not read the full jobs table. Wait for Phrase to load, then refresh.');
+    const ids=state.entries.map(({job})=>job.id);
+    if (new Set(ids).size!==ids.length) throw Error('Phrase shows indistinguishable job rows. Narrow the list and refresh.');
+    if (openKey) {
+      const entry=state.entries.find(({job})=>job.id===openKey);
+      if (!entry || !entry.job.native) throw Error('The job list changed. Refresh and choose the job again.');
+      entry.file.click();
+      return true;
+    }
+    return state.entries.map(entry=>entry.job);
   }
 
   async function load(list) {
-    const [{result} = {}] = await chrome.scripting.executeScript({target: {tabId:list.id, frameIds:[0]}, func:readRows});
-    if (!Array.isArray(result)) throw Error('Could not read the open Phrase job table.');
+    const [{result} = {}] = await chrome.scripting.executeScript({target:{tabId:list.id,frameIds:[0]},func:readRows});
+    if (!Array.isArray(result)) throw Error('Could not read the open Phrase job table. Refresh after it loads.');
     return result;
   }
 
   async function open(list, id) {
     const active = await chrome.tabs.get(list.id);
-    if (!active.active || !isList(active.url) || !(await load(active)).some(item => item.id === id)) {
-      throw Error('The job list changed. Refresh it and select the intended job.');
+    if (!active.active || !isList(active.url)) throw Error('Switch back to the Phrase jobs list.');
+    const selected=(await load(active)).find(item=>item.id===id);
+    if (!selected) throw Error('The job list changed. Refresh it and select the intended job.');
+    if (selected.native) {
+      const [{result}={}] = await chrome.scripting.executeScript({target:{tabId:list.id,frameIds:[0]},func:readRows,args:[id]});
+      if (result!==true) throw Error('Phrase could not open this job. Refresh its list and try again.');
+      return;
     }
     const url = new URL('/web/job/' + encodeURIComponent(id) + '/translate', home).href;
     const tabs = await chrome.tabs.query({windowId:active.windowId});

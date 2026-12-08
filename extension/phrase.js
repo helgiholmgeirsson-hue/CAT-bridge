@@ -862,6 +862,21 @@
 
     const qaPanel = () => doc.querySelector('#qa-panel.active');
 
+    function qaIgnoreState(row) {
+      const explicit=row.querySelector('[data-qa-ignore-state]');
+      const cell=row.querySelector('.ignore-column,.qa-ignore-column,[data-column="ignore"]') ||
+        (row.querySelector('td:last-child svg,td:last-child button') ? row.lastElementChild : null);
+      const mark=explicit || cell?.querySelector('button,[role="button"],svg,use') || cell;
+      const descriptions=[explicit,cell,mark,mark?.querySelector('use'),row.querySelector('[aria-label*="ignore" i],[title*="ignore" i]')].filter(Boolean)
+        .flatMap(el=>['aria-label','title','data-icon','data-qa-ignore-state','class','href','xlink:href'].map(key=>el.getAttribute(key)||'')).join(' ');
+      const ignored=Boolean(row.querySelector('.qa-ignored')) || /is-ignored|remove ignore|unignore|eye[-_ ]?(?:slash|off)|visibility[_-]off/i.test(descriptions);
+      const blocked=/unignorable|cannot be ignored|can.t be ignored|not ignorable|ignore-disabled/i.test(descriptions) ||
+        [cell,mark].some(el=>el?.matches('[disabled],[aria-disabled="true"],.disabled')) || mark?.closest('[disabled],[aria-disabled="true"]');
+      const control=explicit || row.querySelector('[aria-label="Ignore" i],[title="Ignore" i]') ||
+        (/\bignore\b|\beye\b|visibility/i.test(descriptions) ? mark : null);
+      return {ignored,control:!ignored && !blocked && enabled(control) ? control : null};
+    }
+
     function qaEntries(panel) {
       const rows = Array.from(panel.querySelectorAll('#qa-results-table tr')).filter(row => row.querySelector('.type-column'));
       let lastId = '';
@@ -871,8 +886,8 @@
         const type = row.querySelector('.type-column')?.textContent.trim() ?? '';
         const info = row.querySelector('.info-column')?.textContent.trim() ?? '';
         const message = info && info !== type ? type + ' · ' + info : type;
-        const ignored = Boolean(row.querySelector('.qa-ignored, [aria-label="Remove ignore"], [data-qa-ignore-state="is-ignored"]'));
-        return {row, issue: {index, id: lastId, type, message: message.slice(0, 600), ignored}};
+        const state=qaIgnoreState(row);
+        return {row, issue:{index,id:lastId,type,message:message.slice(0,600),ignored:state.ignored,canIgnore:Boolean(state.control)}};
       });
     }
 
@@ -933,8 +948,23 @@
         const body = panel.querySelector('.qa-panel-body');
         if (!body || !enabled(run)) throw Error('Phrase did not expose an available Run QA button.');
         let lastUpdate = 0;
-        const observer = new doc.defaultView.MutationObserver(() => { lastUpdate = Date.now(); });
-        observer.observe(body, {childList:true, subtree:true, characterData:true, attributes:true,
+        const resultsSelector='.qa-panel-body,#qa-results-table';
+        const observer = new doc.defaultView.MutationObserver(records => {
+          if (records.some(record=>record.target.parentElement?.closest(resultsSelector) || record.target.closest?.(resultsSelector) ||
+              [...record.addedNodes,...record.removedNodes].some(el=>el.matches?.(resultsSelector) || el.querySelector?.(resultsSelector)))) lastUpdate=Date.now();
+        });
+        // A second run can produce the same rows. Phrase may report completion
+        // through a newly posted notification without replacing the results table.
+        const completionSelector='[role="status"],[role="alert"],.toast,.toast-message,.notification';
+        const notified=new doc.defaultView.MutationObserver(records=>{
+          for (const record of records) for (const added of record.addedNodes) {
+            const el=added.nodeType===1 ? added : added.parentElement;
+            const notice=el?.closest(completionSelector) || el?.querySelector(completionSelector);
+            if (notice && /^QA completed\b/i.test(notice.textContent.trim())) lastUpdate=Date.now();
+          }
+        });
+        notified.observe(doc.body,{childList:true,subtree:true});
+        observer.observe(panel, {childList:true, subtree:true, characterData:true, attributes:true,
           attributeFilter:['aria-busy','hidden','aria-hidden']});
         try {
           run.click();
@@ -943,11 +973,12 @@
             if (!lastUpdate || Date.now() - lastUpdate < 300 || !enabled(panel.querySelector('#qa-run-button'))) return null;
             const results = qa();
             return results.ready ? results : null;
-          }, 30000);
-          if (!result) throw Error('Phrase QA did not return verifiable results yet. Use Read QA list when it finishes.');
+          }, 90000);
+          if (!result) throw Error('Phrase has not verified this QA run. Check the editor and retry QA.');
           return result;
         } finally {
           observer.disconnect();
+          notified.disconnect();
         }
       });
     }
@@ -978,10 +1009,8 @@
         const entries=matching();
         const entry=entries[0];
         if (entries.length!==1 || entry.issue.index!==expected.index || entry.issue.ignored) throw Error('The Phrase warning changed. Run QA again.');
-        const controls=[...entry.row.querySelectorAll('[aria-label="Ignore" i], [title="Ignore" i], [data-qa-ignore-state="is-not-ignored"]')].filter(enabled);
-        const buttons=controls.filter(element=>!controls.some(other=>other!==element && element.contains(other)));
-        if (buttons.length!==1) throw Error('Phrase did not expose a unique Ignore control for this warning.');
-        const control=buttons[0];
+        const {control}=qaIgnoreState(entry.row);
+        if (!control) throw Error('Phrase does not offer Ignore for this warning.');
         if (typeof control.click==='function') control.click();
         else control.dispatchEvent(new doc.defaultView.MouseEvent('click',{bubbles:true,cancelable:true}));
         const observed=await waitFor(()=>{

@@ -328,7 +328,7 @@ async function testManagedPanel() {
   managedFixture.activateAnotherEditor('AutoFound');
   await wait(()=>!el('linguistIntro').hidden && !el('send').disabled, 'Greet after an automatic import without a manual upload');
   if (el('introText').textContent!=="I've read the reference material, now I'm all set and ready!"
-      || !el('referencePrompt').hidden || el('message').placeholder!=='Ask about something') throw Error('Use the agreed English copy.');
+      || !el('referencePrompt').hidden || el('message').placeholder!=='How can I help?') throw Error('Use the agreed English copy.');
   el('jobReferences').click();
   const check=el('referenceSources').querySelector('input');
   check.click();

@@ -144,3 +144,5 @@ assert(C.protectedText({...taggedRow,targetTags:[]}));
 assert(!C.same(taggedRow,{...taggedRow,targetTags:[{...inlineTag,offset:7}]}));
 assert.deepEqual(C.changeRange('A😀Z','A🙂Z'),{start:1,end:3,insert:'🙂'});
 assert.deepEqual(C.changeRange(' a\u00a0b ',' a\u00a0c '),{start:3,end:4,insert:'c'});
+
+require('./qa_actions.test.js');

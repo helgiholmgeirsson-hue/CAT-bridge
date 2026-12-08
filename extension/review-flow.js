@@ -16,7 +16,7 @@ function renderRunSummary() {
   const box=$('runSummary');
   if (!box) return;
   const run=reviewRun;
-  box.hidden=!run || !workspaceOpen || (proposals.length && !run.held.size && ['review','qa'].includes(run.stage)) || (question && !run.held.size);
+  box.hidden=!run || !workspaceOpen || (proposals.length && !run.held.size && ['review','qa'].includes(run.stage)) || Boolean(question);
   if (box.hidden) return;
   checkHandoff(run,snap);
   const wasOpen=box.querySelector('details')?.open;
@@ -80,8 +80,18 @@ async function resolveReviewItem(run,id) {
   if (sourcePanel.canDraft()) actions.push({label:'Draft a query',run:()=>{
     setQuestion(null);toggle('jobSources');sourcePanel.draftQuery('Could you clarify the following for segment '+id+'? '+title);
   }});
-  setQuestion({title,detail:'Segment '+id+' · '+(run.held.get(id)||'')+' Reply in the conversation.',reply,actions,
-    cancelLabel:'Leave open',onCancel:()=>askOutstanding(run)});
+  const issue=run.lastQA && openRowWarnings(run.lastQA,row)[0];
+  if (issue) {
+    const edit={id,before:row,qaIssue:issue,qaReview:{baseline:run.lastQA}};
+    let notice='';
+    try {await goToWarning(issue);} catch { notice=' The exact warning could not be highlighted in Phrase.'; }
+    if (!reviewCurrent(run)) return;
+    setQuestion({qaEdit:edit,title:issue.message+' · segment '+id,detail:(run.held.get(id)||'')+notice,reply,
+      actions:[...warningActions(run,edit),...actions],cancelLabel:'Skip',onCancel:()=>skipFinding(run,edit)});
+  } else {
+    setQuestion({title,detail:'Segment '+id+' · '+(run.held.get(id)||'')+' Reply in the conversation.',reply,actions,
+      cancelLabel:'Leave open',onCancel:()=>askOutstanding(run)});
+  }
 }
 
 async function askOutstanding(run) {
@@ -117,6 +127,7 @@ async function startJobReview(message,rows,qa=null,existing=null,wholeView=false
   const run=existing || newReview(mode);
   if (wholeView) run.selectedScope=null;
   reviewRun=run;
+  run.finalTargets=null;
   if (!reviewCurrent(run)) return;
   setQuestion(null);
   clearProposals();
@@ -171,7 +182,9 @@ async function requestReviewBatch(run,message) {
   const rows=run.pending.splice(0,20);
   showStage(run,run.stage==='qa'?'Reviewing QA fixes':'Reviewing segments',
     run.stage==='qa'?'Reading the findings in Phrase.':run.reviewed+' of '+run.total+' reviewed');
-  const plan=makeRequest(message,rows,'api',run.baseline?.baseline.issues||[]);
+  const findings=run.baseline ? rows.flatMap(row=>openRowWarnings(run.baseline.baseline,row).slice(0,1)) : [];
+  const plan=makeRequest(message,rows,'api',findings);
+  plan.findings=findings;
   plan.reviewRun=run;
   plan.qaReview=run.baseline;
   plan.data.reviewSegments=true;
@@ -189,7 +202,7 @@ function readReviewedBatch(plan,response) {
     const proposal=edits.get(row.id);
     if (!plan.qaReview) run.reviewed++;
     if (plan.qaReview && decision?.decision==='exception' && decision.evidence?.length) {
-      const match=plan.qaReview.baseline.issues.filter(issue=>issue.id===row.id && issue.message===decision.warning && substantiveQA(issue));
+      const match=plan.findings.filter(issue=>issue.id===row.id && issue.message===decision.warning);
       if (match.length===1) {
         run.candidates.push({id:row.id,before:row,target:row.target,decision:'exception',qaIssue:match[0],
           qaReview:plan.qaReview,reason:decision.reason,evidence:decision.evidence,supported:decision.automatic===true});
@@ -207,7 +220,7 @@ function readReviewedBatch(plan,response) {
       if (plan.qaReview) run.qaHolds.add(row.id);
       run.held.set(row.id,decision?.reason||response.question?.prompt||'The AI did not return a verified decision for this segment.');
       run.questions.set(row.id,decision?.question || response.question || (plan.qaReview ? {
-        prompt:'What should we do about “'+(plan.qaReview.baseline.issues.find(w=>w.id===row.id && substantiveQA(w))?.message || 'this warning')+'” on segment '+row.id+'?',choices:[]
+        prompt:'What should we do about “'+(plan.findings.find(w=>w.id===row.id)?.message || 'this warning')+'” on segment '+row.id+'?',choices:[]
       } : null));
       continue;
     }
@@ -215,7 +228,7 @@ function readReviewedBatch(plan,response) {
       reason:proposal.reason,evidence:proposal.evidence||[],supported:proposal.automatic===true,decision:'edit'};
     if (plan.qaReview) {
       edit.qaReview=plan.qaReview;
-      edit.qaIssue=plan.qaReview.baseline.issues.find(issue=>issue.id===row.id && substantiveQA(issue));
+      edit.qaIssue=plan.findings.find(issue=>issue.id===row.id);
       if (!edit.qaIssue) {run.held.set(row.id,'Check the current warning in Phrase.');continue;}
     }
     const issue=proposalIssue(edit,true);
@@ -231,7 +244,25 @@ async function receiveReviewBatch(plan,response) {
   if (response.question) {
     const q=response.question;
     history.push({user:plan.data.message,assistant:q.prompt});
-    const reply=choice=>executeRequest({...plan,data:{...plan.data,message:choice,history:history.slice(-6)}});
+    const reply=choice=>{
+      history.push({user:String(choice),assistant:'Decision for this job: '+q.prompt});
+      return executeRequest({...plan,data:{...plan.data,message:choice,history:history.slice(-6)}});
+    };
+    const issue=plan.findings?.[0];
+    if (plan.qaReview && issue) {
+      const row=plan.rows.find(r=>r.id===issue.id);
+      const edit={id:row.id,before:row,qaIssue:issue,qaReview:plan.qaReview};
+      try {await goToWarning(issue);} catch {await rpc('reveal',{id:row.id,position:row.position});}
+      if (!reviewCurrent(run)) return;
+      const dispose=async action=>{
+        run.pending.unshift(...plan.rows.filter(r=>r.id!==row.id));
+        return action();
+      };
+      setQuestion({qaEdit:edit,title:q.prompt,detail:'Segment '+row.id+' · '+issue.message+(response.answer?' · '+response.answer:''),reply,
+        actions:[...q.choices.map(label=>({label,run:()=>reply(label)})),...warningActions(run,edit).map(action=>({...action,run:()=>dispose(action.run)}))],
+        cancelLabel:'Skip',onCancel:()=>dispose(()=>skipFinding(run,edit))});
+      return event('Waiting for your decision on segment '+row.id+'.');
+    }
     setQuestion({title:q.prompt,detail:response.answer||'',reply,
       actions:q.choices.map(label=>({label,run:()=>reply(label)})),cancelLabel:'Leave open',
       onCancel:()=>receiveReviewBatch(plan,{answer:q.prompt,reviews:plan.rows.map(row=>({id:row.id,decision:'open',reason:q.prompt}))})});
@@ -342,10 +373,7 @@ async function afterReview(run) {
   }
   let rows=[...run.ready.values()];
   if (run.mode==='batch') {
-    const preliminary=await collectPhraseQA();
-    if (!reviewCurrent(run)) return;
-    const held=new Set(preliminary.issues.filter(substantiveQA).map(issue=>issue.id));
-    rows=rows.filter(row=>!held.has(row.id));
+    rows=rows.filter(row=>!run.held.has(row.id));
     run.stage='approval';
     const detail=run.written+' draft edits saved. '+rows.length+' reviewed targets are ready to confirm.';
     showStage(run,'Drafts ready for review',detail);
@@ -480,26 +508,27 @@ async function finishHandoff(run,qa) {
   if (!reviewCurrent(run)) return;
   if (final.viewSignature!==run.view || qa.view!==run.view) throw Error('The Phrase view changed. Run QA again.');
   snap=final;
+  run.lastQA=qa;
   const complete=final.coverage==='view' && final.jobTotal===final.segments.length && final.expected===final.jobTotal;
   const open=final.segments.filter(row=>row.confirmed!==true);
   const warnings=qa.issues.filter(issue=>!issue.ignored);
   // Continue with new or changed findings. The same warning on unchanged text gets
   // one assessment per run; changing targets cannot cause an endless rewrite loop.
   for (const id of run.qaHolds) {
-    if (!warnings.some(w=>w.id===id && substantiveQA(w))) {
+    if (!final.segments.some(row=>row.id===id && openRowWarnings(qa,row).length)) {
       run.qaHolds.delete(id);run.held.delete(id);run.questions.delete(id);run.heldEdits.delete(id);
     }
   }
   const rows=[];
   for (const row of final.segments) {
-    const findings=warnings.filter(w=>w.id===row.id && substantiveQA(w));
+    const findings=openRowWarnings(qa,row);
     if (!findings.length || run.leftCommentRows?.has(row.id) || !draftable({...row,confirmed:false}) ||
         (run.selectedScope && !run.selectedScope.has(row.id)) || run.deferred?.has(row.id)) continue;
     const key=JSON.stringify([row.target,findings.map(warningKey).sort()]);
     const seen=run.qaSeen.get(row.id)||new Set();
     if (seen.has(key) || seen.size>=3) {
-      if (!run.held.has(row.id)) {
-        run.qaHolds.add(row.id);run.held.set(row.id,findings[0].message);
+      if (!run.questions.has(row.id) && !run.heldEdits.has(row.id)) {
+        run.qaHolds.add(row.id);run.held.set(row.id,run.held.get(row.id)||findings[0].message);
         run.questions.set(row.id,{prompt:'How should we handle “'+findings[0].message+'” on segment '+row.id+'?',choices:[]});
       }
       continue;
@@ -527,24 +556,32 @@ async function finishHandoff(run,qa) {
   run.stage='handoff';
   run.resume=null;
   const ready=complete && !open.length && !warnings.length && !run.held.size;
-  run.finalTargets=ready?new Map(final.segments.map(row=>[row.id,row])):null;
+  const skipped=warnings.filter(issue=>{
+    const row=final.segments.find(r=>r.id===issue.id);
+    return row && skippedWarnings.has(warningSnapshot(row,issue));
+  });
+  const onlySkipped=complete && skipped.length && warnings.every(w=>skipped.includes(w) ||
+    !substantiveQA(w) && skipped.some(s=>s.id===w.id)) && open.every(row=>skipped.some(s=>s.id===row.id)) && !run.held.size;
+  run.leftOpen=Boolean(onlySkipped);
+  run.finalTargets=(ready||onlySkipped)?new Map(final.segments.map(row=>[row.id,row])):null;
   const details=[];
   if (run.written || run.qaFixes) details.push(run.written+' segment '+(run.written===1?'edit':'edits')+' and '+run.qaFixes+' QA '+(run.qaFixes===1?'fix.':'fixes.'));
   if (run.commentsResolved) details.push(run.commentsResolved+' verified comment resolution'+(run.commentsResolved===1?'.':'s.'));
   if (run.exceptions) details.push(run.exceptions+' verified QA '+(run.exceptions===1?'exception.':'exceptions.'));
   if (!complete) details.push('The current view covers only part of the job.');
   if (open.length) details.push(open.length+' unconfirmed '+(open.length===1?'segment.':'segments.'));
-  if (warnings.length) details.push('Review the remaining warnings in Phrase.');
+  if (skipped.length) details.push(skipped.length+' QA '+(skipped.length===1?'warning left':'warnings left')+' open by you.');
+  else if (warnings.length) details.push('Review the remaining warnings in Phrase.');
   if (run.held.size) details.push('Open the items below.');
   if (ready) details.push('Review the changes in Phrase and mark the job Completed when you are ready.');
-  showStage(run,ready?'Ready for your review':'Needs review',details.join(' '));
+  showStage(run,ready?'Ready for your review':onlySkipped?'QA checked · warnings left open':'Needs review',details.join(' '));
   render();
   if (run.detail) event(run.detail);
   await askOutstanding(run);
 }
 
 function checkHandoff(run,view) {
-  if (!run.finalTargets || !view || run.status!=='Ready for your review') return false;
+  if (!run.finalTargets || !view) return false;
   if (view.viewSignature===run.view
     && view.jobTotal===run.finalTargets.size && view.expected===run.finalTargets.size
     && (view.coverage!=='view' || view.segments.length===run.finalTargets.size)
