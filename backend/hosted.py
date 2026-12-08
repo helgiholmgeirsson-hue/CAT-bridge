@@ -170,7 +170,7 @@ class ManagedAPI:
 
 
 def verify_setup_provider():
-    """Run the release acceptance example in one provider request, using invented text only."""
+    """Verify translation and discussion decisions with invented project content."""
     samples = [('View the size guide', ''), ('Free returns within 30 days.', 'Gratis returnering inden for 14 dage.'),
                ('Read more', 'Læs mere')]
     rows = [dict(id=str(n),source=src,target=target,locked=False,confirmed=False,tagged=False)
@@ -192,6 +192,17 @@ def verify_setup_provider():
         checked = {'missing_target': 'størrelsesguide' in edits.get('1','').casefold(),
                    'source_number': '30' in edits.get('2','') and '14' not in edits.get('2',''),
                    'correct_target_kept': decisions.get('3')=='keep' and '3' not in edits}
+        saved = dict(rows[1], target='Gratis returnering inden for 30 dage.', confirmed=True)
+        for check, discussion, expected in [
+                ('addressed_comment', 'Please correct the return period from 14 to 30 days.', 'resolve'),
+                ('client_decision', 'Has the client signed off on the 30-day return policy? Awaiting their approval.', 'ask')]:
+            assessment = server.ai(server.valid_request({
+                'message': 'Assess this open Phrase discussion against the saved target.',
+                'mode':'api','authorized':True,'workflow':'Translation','sourceLang':'en','targetLang':'da-DK',
+                'segments':[saved],'jobContext':{'editor':'Phrase','status':'New','writable':True},
+                'commentThread':[discussion],
+            })).get('commentDecision', {})
+            checked[check] = assessment.get('action') == expected
         passed = set(edits)=={'1','2'} and decisions=={'1':'edit','2':'edit','3':'keep'} and all(checked.values())
         result = {'status':'passed' if passed else 'unexpected_proposal','model':server.MODEL,'checks':checked}
     except server.ProviderError as error:

@@ -577,6 +577,12 @@ def run_in_chromium(token):
             expect(example.frame_locator('iframe').locator('[data-position="3"] .twe_target .te_text_container')).to_have_text('Gratis fragt ved køb over 50 €.',timeout=30000)
             expect(panel.locator('#runSummary h2')).to_have_text('Ready for your review',timeout=12000)
             assert native.evaluate("fixture.rows[3].confirmed && document.querySelector('#job-status-button').textContent==='New'")
+            panel_click(panel.get_by_role('button', name='View changes',exact=True))
+            entry=panel.locator('#changeHistory .jobline').filter(has_text='Segment #1')
+            panel_click(entry.get_by_role('button',name='Restore original',exact=True))
+            expect(panel.locator('#event')).to_contain_text('Restored the original',timeout=20000)
+            assert native.evaluate("fixture.rows.slice(0,3).map(r=>[r.target,r.confirmed])")==[
+                ['Shop t-shirts',False],['Shop T-shirts',False],['Shop tees',False]]
             print('Verified three repetition originals, an unchanged peer, partial propagation, multi-pass native QA, and checked comment closure with a translator decision.')
 
 

@@ -1042,11 +1042,11 @@ function withJobLock(action) {
   });
 }
 
-function phraseMutation(before,target,confirmed,perform,explanation=null) {
-  return withJobLock(()=>writeAndObserve(before,target,confirmed,perform,explanation));
+function phraseMutation(before,target,confirmed,perform,explanation=null,repetitionOf=null) {
+  return withJobLock(()=>writeAndObserve(before,target,confirmed,perform,explanation,repetitionOf));
 }
 
-async function writeAndObserve(before,target,confirmed,perform,explanation) {
+async function writeAndObserve(before,target,confirmed,perform,explanation,repetitionOf) {
   const attached=tab, rev=revision;
   const ensureCurrent=()=>{if(tab!==attached||revision!==rev)throw Error('The review was stopped or the job changed.');};
   const current=await rpc(before.nativeId?'row':'reveal',{id:before.id,position:before.position});
@@ -1057,7 +1057,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
     if (recorded && C.same(current,expected) && C.same(current,recorded.last)) return current;
     throw Error('The Phrase segment changed since it was reviewed.');
   }
-  const group=readChange(changeKey(before.id))?.related||before.id;
+  const group=readChange(changeKey(before.id))?.related || repetitionOf || before.id;
   const matches=before.nativeId ? C.repetitionPeers(before,snap.segments) : snap.segments.filter(row=>row.id!==before.id && row.source===before.source
     && JSON.stringify(row.sourceTags)===JSON.stringify(before.sourceTags));
   const repeats=[];
@@ -1069,7 +1069,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation) {
     repeats.push({row,saved:rememberOriginal(row,target,confirmed,row.id===group?null:group,explanation)});
   }
   ensureCurrent();
-  const saved=rememberOriginal(before,target,confirmed,null,explanation);
+  const saved=rememberOriginal(before,target,confirmed,before.id===group?null:group,explanation);
   try {
     const after=await perform();
     ensureCurrent();
@@ -1231,7 +1231,7 @@ function reviewedRepetitions(edit) {
       record?.matches?.filter(m=>['TB','NT'].includes(m.type))]);
   };
   return C.repetitionPeers(edit.before,snap.segments).filter(peer=>{
-    if (peer.readOnly!==false || peer.locked!==false || peer.confirmed || separateRepetitions.has(peer.id) ||
+    if (peer.readOnly!==false || peer.locked!==false || peer.confirmed || reviewRun?.openCommentRows?.has(peer.id) || separateRepetitions.has(peer.id) ||
         peer.source!==edit.before.source || evidenceShape(peer)!==evidenceShape(edit.before)) return false;
     const proposal=proposals.find(p=>p.id===peer.id);
     if (proposal) return proposal.decision==='edit' && !proposal.qaReview && !proposalIssue(proposal) &&
@@ -1255,7 +1255,7 @@ function propagationPlan(before,scope,target=before.target) {
     throw Error('Show the whole job before confirming a Phrase repetition.');
   for (const row of peers) {
     const alreadyAgrees=row.confirmed===true && row.target===target;
-    if ((!alreadyAgrees && (!scope.has(row.id) || !C.phraseReviewable(row))) ||
+    if ((!alreadyAgrees && (!scope.has(row.id) || !C.phraseReviewable(row) || reviewRun?.openCommentRows?.has(row.id) || row.unresolvedComments>0)) ||
         row.locked!==false || row.readOnly!==false || row.source!==before.source ||
         row.context!==before.context || JSON.stringify(row.notes)!==JSON.stringify(before.notes))
       throw Error('Phrase may also change segment '+row.id+'. Review the repetitions together, or apply as draft.');
@@ -1530,7 +1530,7 @@ async function applyProposals(batch,asDraft=false) {
           : rpc('update',{before:edit.before,text:edit.target});
         const explanation={reason:edit.reason,originalTarget:edit.originalTarget,
           evidence:(edit.evidence||[]).map(item=>({...item,url:item.url||sourcePanel.sourceUrl(item.sourceId)}))};
-        const row=snap.nativePhrase?await phraseMutation(edit.before,edit.target,false,update,explanation):await update();
+        const row=snap.nativePhrase?await phraseMutation(edit.before,edit.target,false,update,explanation,edit.repetitionOf):await update();
         if (tab!==attached) return;
         const expected={...C.expectedTarget(edit.before,snap.demo?edit.target.trim():edit.target),confirmed:false};
         if (!C.same(expected,row)) {
@@ -1807,6 +1807,15 @@ async function validateChatContext() {
     mounted:live.mounted, segments:captured.segments.map(row=>liveRows.get(row.id)??row)};
 }
 
+function repetitionEvidence(row) {
+  const peers=C.repetitionPeers(row,snap.segments);
+  if (!peers.length) return null;
+  return {id:row.id,count:peers.length,peers:peers.slice(0,6).map(peer=>({
+    id:peer.id,target:peer.target.slice(0,180),confirmed:peer.confirmed,locked:peer.locked,
+    sameContext:row.context===peer.context && JSON.stringify(row.notes)===JSON.stringify(peer.notes),
+  }))};
+}
+
 function makeRequest(message,rows,mode,warnings=[]) {
   const segments=rows.map(row=>({id:row.id,source:row.source,target:row.target,locked:row.locked,
     confirmed:row.confirmed,tagged:row.tagged,...(row.tagged && !C.protectedText(row) && {editableText:true})}));
@@ -1814,14 +1823,14 @@ function makeRequest(message,rows,mode,warnings=[]) {
   const qaWarnings=warnings.filter(issue=>ids.has(issue.id)&&substantiveQA(issue)).slice(0,100).map(({id,message})=>({id,message}));
   const found = currentDiscovery();
   const repetitions=[];
-  if (snap.nativePhrase) {
-    for (const row of rows) {
-      const peers=C.repetitionPeers(row,snap.segments);
-      if (peers.length) repetitions.push({id:row.id,count:peers.length,peers:peers.slice(0,8).map(peer=>({
-        id:peer.id,target:peer.target.slice(0,300),confirmed:peer.confirmed,locked:peer.locked,
-        sameContext:row.context===peer.context && JSON.stringify(row.notes)===JSON.stringify(peer.notes),
-      }))});
-    }
+  let repetitionBudget=24000;
+  if (snap.nativePhrase) for (const row of rows) {
+    const group=repetitionEvidence(row);
+    if (!group) continue;
+    const size=JSON.stringify(group).length;
+    if (size>repetitionBudget) break;
+    repetitions.push(group);
+    repetitionBudget-=size;
   }
   const catEvidence = mode === 'api' && found ? discoveryEvidence(rows, found.records) : [];
   const referenceEvidence = mode === 'api' ? sourcePanel.evidence(rows) : [];

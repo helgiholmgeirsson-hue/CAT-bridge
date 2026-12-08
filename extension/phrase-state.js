@@ -246,7 +246,7 @@ async function phraseStateCommand(method, args, expectedJob) {
   function unresolvedBySegment() {
     const m = new Map();
     safe(() => threadsFlat(), []).forEach((t) => {
-      const sid = get(t, 'references.segmentId'); const st = String(get(t, 'status.state') || '').toLowerCase();
+      const sid = get(t, 'references.segmentId'); const st = String(get(t, 'status.state') || get(t, 'status.name') || '').toLowerCase();
       if (sid && !t.deleted && st !== 'resolved') m.set(sid, (m.get(sid) || 0) + 1);
     });
     return m;
@@ -273,9 +273,11 @@ async function phraseStateCommand(method, args, expectedJob) {
 
   async function setCommentResolved(threadId, resolved) {
     const want = resolved ? 'resolved' : 'unresolved';
-    const res = await twe().webApi.updateConversations({ items: [{ correlation: null, jobPart: { uid: ids().jobUid }, conversation: { id: threadId }, status: want }] });
-    const c = (get(res, 'conversations') || []).find((x) => x.id === threadId);
-    if (!c || get(c, 'status.name') !== want) throw new PhraseAdapterError('COMMENT_STATE_FAILED', 'Phrase did not accept the comment state.', { state: c ? get(c, 'status.name') : null });
+    const action = await twe().webApi.updateConversations({ items: [{ correlation: null, jobPart: { uid: ids().jobUid }, conversation: { id: threadId }, status: want }] });
+    const res = action?.lastCallPromise ? await action.lastCallPromise : action;
+    const list = Array.isArray(res) ? res : res?.conversations;
+    const change = Array.isArray(list) ? conversationOut(list.find(c=>c.id===threadId)) : null;
+    if (!change || change.state !== want) throw new PhraseAdapterError('COMMENT_STATE_FAILED', 'Phrase did not accept the comment state.', { state: change?.state });
     // The update answers 202 and is applied a moment later; confirm it from the server.
     return waitForThread(threadId, (t) => t.state === want, 'COMMENT_STATE_UNCONFIRMED');
   }
@@ -494,13 +496,15 @@ async function lookups(args) {
     checked();
     const thread = (await fetchComments()).find(t => t.display === display && t.threadId === args.threadId && t.state !== 'resolved');
     const expected=args.expectedThread;
+    // Chrome can reorder object keys when passing data between the panel and editor.
+    const messagesOf = t => Array.isArray(t?.comments) ? JSON.stringify(t.comments.map(c=>[c.id,c.text,c.created])) : null;
     if (!thread || !expected || thread.state!==expected.state ||
         !['unresolved','open'].includes(thread.state) || expected.threadId!==thread.threadId ||
-        JSON.stringify(thread.comments)!==JSON.stringify(expected.comments))
+        messagesOf(thread)!==messagesOf(expected))
       throw Error('The Phrase discussion changed. Review the latest comment before resolving it.');
     checked();
     const resolved=await setCommentResolved(thread.threadId, true);
-    if (JSON.stringify(resolved.comments)!==JSON.stringify(thread.comments) || resolved.display!==display)
+    if (messagesOf(resolved)!==messagesOf(thread) || resolved.display!==display)
       throw Error('The discussion changed while Phrase was resolving it. Check the thread in Phrase.');
     return resolved;
   }

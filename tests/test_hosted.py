@@ -86,10 +86,14 @@ class HostedService(unittest.TestCase):
 
     def test_setup_provider_check_uses_only_synthetic_text(self):
         with patch.dict('os.environ', {'CATBRIDGE_SETUP_MODE': '1', 'CATBRIDGE_SETUP_CHECK_AI': '1'}, clear=True), \
-            patch.object(server, 'ai', return_value={'reviews':[{'id':'1','decision':'edit'},{'id':'2','decision':'edit'},{'id':'3','decision':'keep'}], 'proposals':[{'id':'1','target':'Se størrelsesguiden'},{'id':'2','target':'Gratis retur i 30 dage.'}]}) as ai, \
+            patch.object(server, 'ai', side_effect=[
+                {'reviews':[{'id':'1','decision':'edit'},{'id':'2','decision':'edit'},{'id':'3','decision':'keep'}],
+                 'proposals':[{'id':'1','target':'Se størrelsesguiden'},{'id':'2','target':'Gratis retur i 30 dage.'}]},
+                {'commentDecision':{'action':'resolve'}}, {'commentDecision':{'action':'ask'}}]) as ai, \
             patch('builtins.print') as log:
             self.api = hosted.create_app()
-        request, = ai.call_args.args
+        request, = ai.call_args_list[0].args
+        self.assertEqual(len(ai.call_args_list),3)
         self.assertEqual(request['segments'][0]['source'], 'View the size guide')
         self.assertEqual(request['workflow'], 'Translation')
         self.assertIn('"status": "passed"', log.call_args.args[0])

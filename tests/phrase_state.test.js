@@ -87,6 +87,7 @@ async function run() {
   api.threads.get('thread1').comments.push({text:'Please wait for client approval.'});
   assert.match((await act('resolveComment',{before:await read(3),threadId:'thread1',expectedThread:thread})).adapterError,/changed/);
   const [fresh]=await act('openComments',{});
+  fresh.comments=fresh.comments.map(({created,id,text})=>({created,id,text}));
   assert.equal((await act('resolveComment',{before:await read(3),threadId:'thread1',expectedThread:fresh})).state,'resolved');
   assert.equal((await act('comments',{id:'3'})).length,0);
   assert.equal(rows[2].target,'Læs mere');

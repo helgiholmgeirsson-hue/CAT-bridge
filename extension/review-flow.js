@@ -108,7 +108,7 @@ function showStage(run,status,detail='') {
 
 function decisionKey(row,instruction) {
   const record=currentDiscovery()?.records.find(r=>r.id===row.id);
-  return JSON.stringify([instruction,snap.workflow,snap.sourceLang,snap.targetLang,row,record,
+  return JSON.stringify([instruction,snap.workflow,snap.sourceLang,snap.targetLang,row,record,repetitionEvidence(row),
     sourcePanel.referenceText(),sourcePanel.referenceStatus(),sourcePanel.evidence([row])]);
 }
 

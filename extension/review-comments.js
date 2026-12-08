@@ -1,6 +1,6 @@
 /* One discussion at a time. Phrase supplies the thread and verifies the resolution. */
 function commentStamp(thread) {
-  return JSON.stringify([thread.display,thread.state,thread.comments]);
+  return JSON.stringify([thread.display,thread.state,thread.comments.map(c=>[c.id,c.text,c.created])]);
 }
 
 async function reviewOpenComments(run,qa,view,resume) {
@@ -96,17 +96,23 @@ async function handleCommentDecision(plan,decision) {
     setQuestion({title,detail:'Segment '+row.id+' · '+thread.comments.at(-1).text+'\n'+reason,
       actions,reply:clarify,cancelLabel:'Leave open',onCancel:()=>leaveComment(plan,reason)});
   };
-  if (decision?.action==='resolve' && row.target.includes(decision.targetQuote) &&
-      thread.comments.some(c=>c.text.includes(decision.commentQuote))) {
-    await rpc('resolveComment',{before:row,threadId:thread.threadId,expectedThread:thread});
+  const cited=Boolean(decision?.commentQuote?.trim() && decision?.targetQuote?.trim() &&
+    thread.comments.some(c=>c.text.includes(decision.commentQuote)));
+  if (decision?.action==='resolve' && cited && row.target.includes(decision.targetQuote)) {
+    try { await rpc('resolveComment',{before:row,threadId:thread.threadId,expectedThread:thread}); }
+    catch(error) {
+      if (!reviewCurrent(run)) return;
+      if (!(await current())) return next();
+      return setQuestion({title:'Retry resolving this Phrase comment?',detail:error.message,
+        actions:[{label:'Retry',primary:true,run:next}],cancelLabel:'Leave open',onCancel:()=>leaveComment(plan,'Phrase could not verify the resolution.')});
+    }
     if (!reviewCurrent(run)) return;
     run.held.delete(key);
     run.commentsResolved++;
     event('Verified comment resolution on segment '+row.id+'.');
     return next();
   }
-  if (decision?.action==='edit' && decision.target!==row.target &&
-      thread.comments.some(c=>c.text.includes(decision.commentQuote)) && decision.target?.includes(decision.targetQuote)) {
+  if (decision?.action==='edit' && decision.target!==row.target && cited && decision.target?.includes(decision.targetQuote)) {
     const edit={id:row.id,before:row,target:decision.target,originalTarget:decision.target,
       reason,evidence:[{kind:'comment',excerpt:decision.commentQuote}],decision:'edit'};
     const apply=async()=>{

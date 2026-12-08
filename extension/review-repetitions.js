@@ -21,7 +21,7 @@ async function finishRepetitionGroup(run,occurrences,target,reason) {
       if (row.target!==target) throw Error('A confirmed repetition has different wording.');
       continue;
     }
-    if (row.target!==target) updates.push({id:row.id,before:row,target,originalTarget:target,reason,decision:'edit'});
+    if (row.target!==target) updates.push({id:row.id,before:row,target,originalTarget:target,reason,decision:'edit',repetitionOf:occurrences[0].id});
     confirmed.push(row.id);
   }
   if (updates.length) {
