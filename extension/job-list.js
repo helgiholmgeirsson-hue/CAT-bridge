@@ -12,9 +12,11 @@
   // Runs in the web page's isolated world. Chrome serializes this function.
   async function readRows(openKey) {
     if (location.origin !== 'https://cloud.memsource.com' || !['/web/job2/list','/tms/job2/listManager'].includes(location.pathname.replace(/\/$/,''))) {
-      throw Error('The Phrase job list is no longer open.');
+      return {error:'The Phrase job list is no longer open.'};
     }
-    const label = el => (el?.textContent || '').replace(/\s+/g,' ').trim();
+    const label = el => (el?.innerText ?? el?.textContent ?? '').replace(/\s+/g,' ').trim();
+    const tables='table,[role="grid"],[role="table"]';
+    const rows='tr,[role="row"]';
     const available = /^(accepted|new|assigned|in progress)$/i;
     const closed = /^(completed|delivered|declined|cancelled|canceled|rejected)$/i;
     function inspect() {
@@ -24,29 +26,33 @@
       }
       let loaded=false, unreadable=false;
       const entries=[];
-      for (const doc of docs) for (const table of doc.querySelectorAll('table,[role="grid"],[role="table"]')) {
-        const headers=[...table.querySelectorAll('thead th,[role="columnheader"],tr:first-child th')];
+      for (const doc of docs) for (const table of doc.querySelectorAll(tables)) {
+        if (!table.getClientRects().length) continue;
+        const headers=[...table.querySelectorAll('thead th,[role="columnheader"],tr:first-child th')].filter(cell=>cell.closest(tables)===table);
         const header = pattern => headers.findIndex(el=>pattern.test(label(el)));
         const nameAt=header(/^(name|file|file name|filename|job|job name|job file)$/i);
         const statusAt=header(/^(job )?status$/i);
         const projectAt=header(/^project$/i);
         if (table.id!=='job-list' && nameAt<0 && !table.querySelector('tr[id^="jobPart-"],a[href*="/translate"]')) continue;
-        for (const row of table.querySelectorAll('tr,[role="row"]')) {
-          const cells=[...row.querySelectorAll('td,[role="cell"],[role="gridcell"]')];
+        for (const row of table.querySelectorAll(rows)) {
+          if (row.closest(tables)!==table || !row.getClientRects().length) continue;
+          const cells=[...row.querySelectorAll('td,[role="cell"],[role="gridcell"]')].filter(cell=>cell.closest(rows)===row);
           if (!cells.length) continue;
           const nameCell=row.querySelector('.jlc--file-info,[data-field="name"],[data-column="name"]') || cells[nameAt];
-          const link=row.querySelector('a[href*="/web/job/"][href*="/translate"]');
+          const link=[...row.querySelectorAll('a[href*="/web/job/"][href*="/translate"]')].find(a=>a.closest(rows)===row && a.getClientRects().length);
           const file=link || nameCell?.querySelector('a.twe') || nameCell?.querySelector('a,[role="link"],button') || nameCell;
-          const status=label(row.querySelector('.jlc--job-status,.jobStatus,[data-column="status"],[data-field="status"]') || cells[statusAt]);
+          const statusCell=row.querySelector('.jlc--job-status,.jobStatus,[data-column="status"],[data-field="status"]') || cells[statusAt];
+          const status=label(statusCell?.querySelector('.statusName') || statusCell);
           if (closed.test(status)) { loaded=true; continue; }
           if (!available.test(status) && !(link && !status && statusAt<0)) continue;
           loaded=true;
           const url=link && new URL(link.href,location.href);
           const id=(url?.origin===location.origin && /^\/web\/job\/([A-Za-z0-9_-]+)\/translate\/?$/.exec(url.pathname)?.[1]) ||
             /^jobPart-([A-Za-z0-9_-]+)$/.exec(row.id)?.[1];
-          const name=label(file);
+          const name=label(file?.querySelector('.fileName') || file);
           if (!name || !file) {unreadable=true;continue;}
-          const project=label(row.querySelector('.jlc--project,[data-field="project"]') || cells[projectAt]);
+          const projectCell=row.querySelector('.jlc--project,[data-field="project"]') || cells[projectAt];
+          const project=label(projectCell?.querySelector('a.project-name') || projectCell);
           const identityCells=headers.flatMap((heading,index)=>/^(source|target|created|project #|job #)$/i.test(label(heading)) ? [label(cells[index])] : []);
           const key=id || 'row:'+JSON.stringify([name,project,row.getAttribute('data-id')||'',...identityCells]);
           entries.push({job:{id:key,name,project,native:!id},file});
@@ -61,12 +67,12 @@
       await new Promise(resolve=>setTimeout(resolve,200));
       state=inspect();
     }
-    if (!state.loaded || state.unreadable) throw Error('Could not read the full jobs table. Wait for Phrase to load, then refresh.');
+    if (!state.loaded || state.unreadable) return {error:'Could not identify the job rows and their statuses on this page. Refresh the list after Phrase finishes loading.'};
     const ids=state.entries.map(({job})=>job.id);
-    if (new Set(ids).size!==ids.length) throw Error('Phrase shows indistinguishable job rows. Narrow the list and refresh.');
+    if (new Set(ids).size!==ids.length) return {error:'Phrase shows indistinguishable job rows. Narrow the list and refresh.'};
     if (openKey) {
       const entry=state.entries.find(({job})=>job.id===openKey);
-      if (!entry || !entry.job.native) throw Error('The job list changed. Refresh and choose the job again.');
+      if (!entry || !entry.job.native) return {error:'The job list changed. Refresh and choose the job again.'};
       entry.file.click();
       return true;
     }
@@ -75,6 +81,7 @@
 
   async function load(list) {
     const [{result} = {}] = await chrome.scripting.executeScript({target:{tabId:list.id,frameIds:[0]},func:readRows});
+    if (result?.error) throw Error(result.error);
     if (!Array.isArray(result)) throw Error('Could not read the open Phrase job table. Refresh after it loads.');
     return result;
   }
@@ -90,6 +97,7 @@
       let clickError;
       try {
         const [{result}={}] = await chrome.scripting.executeScript({target:{tabId:list.id,frameIds:[0]},func:readRows,args:[id]});
+        if (result?.error) throw Error(result.error);
         if (result!==true) clickError='The filename control could not be activated.';
       } catch (error) {
         // Same-tab navigation can destroy the document before Chrome returns the click result.

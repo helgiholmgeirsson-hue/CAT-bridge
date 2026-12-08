@@ -10,7 +10,7 @@ async function testDispositions() {
   let checks=0;
   let applied=[];
   const env={snap:{coverage:'view',jobTotal:4,segments:rows},reviewCurrent:r=>r===run,C:{same:(a,b)=>a.target===b.target},
-    warningKey:w=>JSON.stringify([w.id,w.type,w.message]),substantiveQA:w=>!w.ignored,currentDiscovery:()=>null,
+    warningKey:w=>JSON.stringify([w.id,w.type,w.message]),currentDiscovery:()=>null,
     canWritePhrase:()=>true,proposals:[],setQuestion(){},showProposals(){},renderRunSummary(){},async finishHandoff(){},event(){},
     async collectPhraseQA(){checks++;return scan();},
     async rpc(op,args){
@@ -22,7 +22,12 @@ async function testDispositions() {
       issue.ignored=true; applied.push(issue.id); return scan();
     }};
   const script=readFileSync(require.resolve('../extension/review-qa.js'),'utf8');
-  const api=runInNewContext(script+'\n;({warningActions,skipFinding,openRowWarnings})',env);
+  const api=runInNewContext(script+'\n;({warningActions,skipFinding,openRowWarnings,substantiveQA})',env);
+  for (const type of ['Not confirmed segment','Segments not confirmed','Unconfirmed segments','Not confirmed'])
+    assert.equal(api.substantiveQA({type,ignored:false}),false,type);
+  assert.equal(api.substantiveQA({type:'Unconfirmed terminology',ignored:false}),true);
+  const statusOnly={ready:true,issues:rows.map(row=>({id:row.id,type:'Not confirmed segment',ignored:false}))};
+  assert(rows.every(row=>!api.openRowWarnings(statusOnly,row).length));
   const edit=i=>({id:rows[i].id,before:{...rows[i]},qaIssue:{...issues[i]},qaReview:{baseline:scan()}});
   assert.equal(api.warningActions(run,edit(3))[0].disabled,true);
   await api.skipFinding(run,edit(2));

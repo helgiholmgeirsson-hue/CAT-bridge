@@ -1,4 +1,8 @@
 /* Each disposition belongs to one native warning on one unchanged target. */
+const confirmationWarning=/^(?:(?:not confirmed|unconfirmed)(?:\s+segments?)?|segments?\s+(?:not confirmed|unconfirmed))$/i;
+function substantiveQA(issue) {
+  return !issue.ignored && !confirmationWarning.test((issue.type || issue.message || '').trim());
+}
 const skippedWarnings=new Set();
 function warningSnapshot(row,issue) {
   return JSON.stringify([row.nativeId||row.id,row.source,row.target,row.sourceTags,row.targetTags,row.context,row.notes,warningKey(issue)]);
