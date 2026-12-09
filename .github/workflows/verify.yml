@@ -1,0 +1,62 @@
+name: Verify CAT Bridge
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install service test dependencies
+        run: python -m pip install -r backend/requirements-hosted.txt
+      - name: Run core and backend tests
+        run: |
+          node tests/core.test.js
+          node tests/phrase_state.test.js
+          python -m unittest discover -s tests -p 'test_*.py'
+      - name: Install Chromium test dependencies
+        run: |
+          python -m pip install -r tests/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Verify the unpacked extension and editor adapters
+        env:
+          CATBRIDGE_OPERATOR_CAPTURE: operator-demo
+        run: |
+          python tests/browser_test.py
+          python tests/adapter_test.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Phrase-editor-actions
+          path: operator-demo/
+          if-no-files-found: error
+      - name: Package the verified build
+        run: python scripts/package.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CAT_Bridge_v*.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CAT_Bridge_Chrome_v*.zip
+          archive: false
+          if-no-files-found: error
