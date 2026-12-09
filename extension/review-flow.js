@@ -201,6 +201,7 @@ async function requestReviewBatch(run,message) {
   if (proofreading) {
     // This model request is a read-only proofreading pass. Only the extension's
     // separately verified editorial action can apply an accepted suggestion.
+    plan.data.jobContext.editorWritable=plan.data.jobContext.writable;
     plan.data.jobContext.writable=false;
     plan.data.jobContext.reviewScope='proofreading';
   }

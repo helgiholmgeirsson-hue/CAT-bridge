@@ -66,10 +66,10 @@
 
   async function signOut() {
     const owner=localStorage.getItem(ownerKey);
-    if(owner) await root.CATReferenceStore?.signOut(owner);
     localStorage.removeItem(until);localStorage.removeItem(ownerKey);
     localStorage.removeItem(previous);
     if (config) await chrome.storage.session.remove(key);
+    if(owner) await root.CATReferenceStore?.signOut(owner);
   }
 
   root.CATAccount = {config, session, resume, signIn, signOut,deadline,

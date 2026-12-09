@@ -12,7 +12,7 @@ let workChosen=false, reviewRun=null;
 let tab=null, snap=null, selected=new Set(), proposals=[], report=null, history=[], revision=0, busy=false, abort=null;
 let workspaceOpen=!managed, basicOnly=false, autoAttachPending=false;
 let draft=null, pageIndex=0;
-let question=null, backendConnection=null;
+let question=null, backendConnection=null, verifiedManagedToken=null;
 let discovery=null, discoveryRunning=false, previewPending=false;
 let pendingQAIssue=null;
 let activeTool='chat', referencePrompt=false, qaRunning=false, discoveryTicket=0;
@@ -159,7 +159,7 @@ function updateWorkSurface() {
   renderActivity();
 }
 function jobPreferenceKey(name) {
-  const owner=managed ? backendConnection?.consentId : 'local';
+  const owner=managed ? (canWritePhrase() ? backendConnection.consentId : null) : 'local';
   return owner && tab?.jobId && snap?.nativePhrase
     ? 'catbridge.'+name+':'+owner+':'+encodeURIComponent(tab.jobId) : null;
 }
@@ -559,7 +559,10 @@ function renderTasks() {
   $('modeChoices').hidden=!choosing;
   $('editReviewMode').disabled=busy;
   $('modeChoices').querySelectorAll('button').forEach(control=>control.disabled=busy || control.dataset.unavailable==='true');
-  text($('taskHeading'),choosing?'How would you like to work?':snap?.nativePhrase?'Review':'What would you like to do?');
+  const proofreading=snap?.nativePhrase && snap.segments.some(row=>C.phraseReviewable(row,true)) && snap.segments.every(row=>!C.phraseReviewable(row,true) || row.confirmed);
+  text($('taskHeading'),choosing?'How would you like to work?':proofreading?'Proofread confirmed targets':snap?.nativePhrase?'Review':'What would you like to do?');
+  $('reviewAgain').hidden=!reviewRun || choosing || reviewing || basicOnly;
+  $('reviewAgain').disabled=busy;
   $('previewTask').hidden=!task||choosing||reviewing;
   $('qaTask').hidden=reviewing;
   if ($('refreshSuggestions')) $('refreshSuggestions').disabled=busy;
@@ -964,6 +967,14 @@ async function request(path, data, signal) {
     if (managed) error.code='account_required';
     throw error;
   }
+  if (managed && path!=='/pair' && verifiedManagedToken!==token) {
+    const owner=backendConnection?.consentId;
+    const refreshed=await request('/pair',{},signal);
+    if (!owner || refreshed.consentId!==owner) {
+      await account.signOut();await closeManagedWorkspace();
+      throw Error('The active CAT Bridge account changed. Sign in to open its projects.');
+    }
+  }
   let response;
   try {
     response=await fetch((managed ? account.config.api : backend)+path,{
@@ -993,6 +1004,7 @@ async function request(path, data, signal) {
     error.code=result?.code;
     throw error;
   }
+  if (managed && path==='/pair') verifiedManagedToken=token;
   return result;
 }
 
@@ -1152,6 +1164,7 @@ function proposalIssue(edit,previewOnly=false) {
   if (edit.needsReferenceCheck) return 'Recheck this suggestion with the updated references.';
   if (edit.error) return edit.error;
   if (!previewOnly && snap?.unsaved>0) return draftStatus(snap);
+  if (!previewOnly && edit.before.nativeId && snap.unsaved===null) return 'Phrase has not verified the save state. Refresh review to check again.';
   if (edit.decision==='exception') return 'Review the project exception.';
   const original=edit.qaReview || edit.proofread ? {...edit.before,confirmed:false} : edit.before;
   if (snap?.nativePhrase && !previewOnly && original.readOnly !== false) {
@@ -1206,7 +1219,7 @@ function reviewableTargets() {
 const canApplyProposal=edit=>!proposalIssue(edit);
 
 function canWritePhrase() {
-  return !managed || /^[a-f0-9]{32}$/.test(backendConnection?.consentId || '');
+  return !managed || account.deadline()>Date.now() && /^[a-f0-9]{32}$/.test(backendConnection?.consentId || '');
 }
 
 function changeKey(id='') {
@@ -2704,6 +2717,7 @@ set('scan',async()=>{await refresh();event('Mounted rows refreshed.');});
 set('scanView',scanView);
 set('runDiscovery',runDiscovery);
 set('refreshReview',()=>refreshSuggestions(true));
+set('reviewAgain',()=>refreshSuggestions(true));
 set('chooseReviewScope',async()=>{await validateChatContext();return chooseJobScope(()=>refreshSuggestions(false),true);});
 $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
@@ -2773,9 +2787,8 @@ set('acceptStartTerms',()=>{
   recordAiTerms();
   return openWorkspace();
 });
-set('signOutAccount',async()=>{
-  await sourcePanel.flush();
-  await account.signOut();
+async function closeManagedWorkspace() {
+  verifiedManagedToken=null;
   jobList=null; listVisible=false; listGeneration++;
   reviewedJobs.clear();
   globalThis.CATWorkspace.setOwner('');
@@ -2791,7 +2804,19 @@ set('signOutAccount',async()=>{
   renderAiTerms();
   await renderAccount();
   event('Signed out of CAT Bridge.');
+}
+set('signOutAccount',async()=>{
+  await sourcePanel.flush();
+  try {await account.signOut();} finally {await closeManagedWorkspace();}
 });
+window.addEventListener('storage',change=>{
+  if (managed && change.key==='catbridge.signInUntil' && !change.newValue && backendConnection) void closeManagedWorkspace();
+});
+if (managed) setInterval(async()=>{
+  if (backendConnection && account.deadline()<=Date.now()) {
+    try {await account.signOut();} finally {await closeManagedWorkspace();}
+  }
+},30000);
 set('revokeAiTerms',()=>{
   const key=termsStorageKey();
   if (key) localStorage.removeItem(key);

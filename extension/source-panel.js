@@ -48,7 +48,7 @@
         pasted:$('references').value,pastedIncluded:!excluded.has('pasted'),mode,issues:[...issues],searchState};
     }
     function remember() {
-      if (!scope || !remembered) return writes;
+      if (!scope || !remembered || (scope.expires && referenceScope?.()?.owner!==scope.owner)) return writes;
       const owner=scope, before=remembered, next=track();
       remembered=next;
       const edits=[...next.files].filter(([id,item])=>{
@@ -447,14 +447,17 @@
     async function add(source, origin, automatic = false) {
       if (!source?.text?.trim() || !source.title) return;
       const url = R.sourceUrl(source.url);
-      const key = source.messageId ? [source.kind,source.messageId,source.kind === 'attachment' ? source.title : ''].join('/') : url?.href || `${source.kind}\n${source.title}\n${source.text}`;
-      const existing = [...sources.values()].find(item => item.key === key);
-      if (existing && existing.text === source.text && existing.title === source.title && (automatic || !existing.automatic)) return;
+      const originKey=source.messageId ? [source.kind,source.messageId,source.kind==='attachment'?source.title:''].join('/') : url?.href;
+      const label=originKey || source.kind+'\n'+source.title;
       const controller = active;
       if (!controller) return;
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(label+'\n'+source.text));
       if (active !== controller || controller.signal.aborted) return;
       const selectionId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      const key=originKey || selectionId;
+      const existing=externalFiles().find(item=>item.key===key);
+      if (existing && existing.selectionId===selectionId && (automatic || !existing.automatic)) return;
+      if (existing && excluded.delete(existing.selectionId)) excluded.add(selectionId);
       sourceVersion++;
       const id = existing?.id || `ref-${++sequence}`;
       const candidate={...source,bytes:source.bytes ?? cache?.size(source), google:source.kind==='drive' || (automatic && W.grants().length>0), id, key, selectionId, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)};

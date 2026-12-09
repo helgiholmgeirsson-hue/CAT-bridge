@@ -140,7 +140,10 @@ async function phraseStateCommand(method, args, expectedJob) {
 
   // ---------- read ----------
   function pendingEdits() {
-    const list = safe(() => Array.from(table().getUnsavedSegments()), null);
+    const list = safe(() => {
+      const entries=table().getUnsavedSegments();
+      return entries && typeof entries!=='string' && typeof entries[Symbol.iterator]==='function' ? Array.from(entries) : null;
+    }, null);
     if (!list) return {unsavedSegments:null, pendingIds:null};
     const known = segs();
     const pending = new Set();

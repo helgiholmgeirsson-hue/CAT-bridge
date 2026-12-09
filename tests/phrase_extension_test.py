@@ -116,6 +116,9 @@ def fixture_model(messages, tools):
         return {'answer':'','proposals':[]}
     assert discovery['mode'] == 'full'
     assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 4, 'sourcesIncluded': 3, 'issueCount': 2}
+    if all(row['confirmed'] for row in context['segments']):
+        assert context['jobContext']['reviewScope']=='proofreading'
+        return {'answer':'','proposals':[]}
     if [row['id'] for row in context['segments']]==['7']:
         return {'answer':'','proposals':[]}
     assert [row['id'] for row in context['segments']] == ['1', '7']
@@ -499,8 +502,8 @@ def run_in_chromium(token):
             panel_click(panel.locator('[data-tab="discovery"]'))
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.',timeout=12000)
-            expect(panel.locator('#referencePrompt')).to_be_visible()
-            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            expect(panel.locator('#jobReferences')).to_have_text('References · 3')
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review',timeout=12000)
             expect(panel.locator('#runDiscovery')).to_be_enabled()
             panel_click(panel.locator('[data-tab="segments"]'))
