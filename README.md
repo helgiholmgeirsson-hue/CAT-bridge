@@ -1,4 +1,4 @@
-# CAT Bridge 0.9.8
+# CAT Bridge 0.9.9
 
 CAT Bridge is a Chrome and Edge side panel for Phrase TMS. It reads the assigned workflow, gathers the job’s references, and uses them to explain proposed edits. It can apply reviewed targets and run Phrase QA. Job completion takes place in Phrase.
 

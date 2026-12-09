@@ -85,6 +85,7 @@ async function dispatch(message) {
       case 'stopScan': return phrase.stop();
       case 'reveal': return phrase.reveal(message.id, message.position, message.highlight === true, message.viewSignature, message.qaIssue);
       case 'clearReveal': return phrase.clearReveal(message.id);
+      case 'saveDraft': return phrase.saveDraft(message.before);
       case 'restoreTarget': return phrase.restoreTarget(message.before,message.text,message.confirmed,message.peers);
     }
   }

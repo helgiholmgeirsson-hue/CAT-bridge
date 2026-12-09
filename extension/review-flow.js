@@ -31,7 +31,7 @@ function renderRunSummary() {
   if (run.stage==='handoff') {
     if (run.finalTargets) box.append(button('Finish review',()=>finishReview(run),'primary'));
     const history=$('changeHistory');
-    if (history) box.append(button('View changes',()=>{history.open=true;history.scrollIntoView({block:'start'});}));
+    if (history) box.append(button('View changes',openChanges));
   }
   if (!run.held.size) return;
   const details=node('details');
@@ -132,10 +132,10 @@ async function startJobReview(message,rows,qa=null,existing=null,wholeView=false
   setQuestion(null);
   clearProposals();
   showProposals();
-  if (!existing && !qa && snap.readOnly===false && snap.nativePhrase && snap.segments.some(r=>r.nativeId)) {
+  if (!existing && !qa && !snap.unsaved && snap.readOnly===false && snap.nativePhrase && snap.segments.some(r=>r.nativeId)) {
     const begin=()=>{
       const ids=new Set(rows.map(r=>r.id));
-      const available=snap.segments.filter(r=>ids.has(r.id) && C.phraseReviewable(r) && !run.openCommentRows?.has(r.id));
+      const available=snap.segments.filter(r=>ids.has(r.id) && C.phraseReviewable(r,includeConfirmedRows() || selected.has(r.id)) && !run.openCommentRows?.has(r.id));
       return startJobReview(message,available,null,run);
     };
     if (await reviewOpenComments(run,null,snap,begin)) return;
@@ -147,11 +147,21 @@ async function startJobReview(message,rows,qa=null,existing=null,wholeView=false
   }
   run.stage=qa?'qa':'review';
   run.baseline=qa;
+  if (snap.unsaved>0 && !qa) {
+    // All linguistic reads can continue. Defer only identifiable unsaved rows.
+    run.waitingForSave=true;
+    run.mode='each';
+    if (Array.isArray(snap.pendingIds)) {
+      const dirty=new Set(snap.pendingIds);
+      for (const row of rows.filter(r=>dirty.has(r.id))) run.held.set(row.id,'Waiting for the draft in Phrase to be saved.');
+      rows=rows.filter(r=>!dirty.has(r.id));
+    }
+  }
   run.pending=[...rows];
   run.scopeIds=new Set(rows.map(row=>row.id));
   run.instruction=message;
   run.candidates=[];
-  if (!qa) run.total=rows.length;
+  if (!qa) run.total=rows.length+[...run.held.values()].filter(reason=>reason.startsWith('Waiting for the draft')).length;
   if (!qa && run.mode==='each' && refreshedDecisions) {
     run.pending=rows.filter(row=>{
       const entry=refreshedDecisions.get(row.id);
@@ -183,7 +193,16 @@ async function requestReviewBatch(run,message) {
   showStage(run,run.stage==='qa'?'Reviewing QA fixes':'Reviewing segments',
     run.stage==='qa'?'Reading the findings in Phrase.':run.reviewed+' of '+run.total+' reviewed');
   const findings=run.baseline ? rows.flatMap(row=>openRowWarnings(run.baseline.baseline,row).slice(0,1)) : [];
-  const plan=makeRequest(message,rows,'api',findings);
+  const proofreading=!run.baseline && rows.some(row=>row.confirmed);
+  const reviewInstructions=message+' Check for mistyped or accidentally split words. Follow the project’s number and symbol conventions. Keep existing typography when evidence only supports a stylistic preference.'+
+    (proofreading?' Proofread confirmed targets in scope using the same linguistic checks as post-editing. Respect instructions to keep previously approved copy unchanged. Give a suggestion only for a substantiated issue.':'');
+  const plan=makeRequest(reviewInstructions,rows,'api',findings);
+  if (proofreading) {
+    // This model request is a read-only proofreading pass. Only the extension's
+    // separately verified editorial action can apply an accepted suggestion.
+    plan.data.jobContext.writable=false;
+    plan.data.jobContext.reviewScope='proofreading';
+  }
   plan.findings=findings;
   plan.reviewRun=run;
   plan.qaReview=run.baseline;
@@ -191,6 +210,22 @@ async function requestReviewBatch(run,message) {
   plan.data.interactive=true;
   plan.data.automatic=run.mode!=='each';
   return authorizeAI(plan);
+}
+
+function preferenceOnlyPercentChange(row,proposal) {
+  if (!proposal || typeof proposal.target!=='string' || row.target===proposal.target) return false;
+  const compact=s=>s.replace(/(\d)[\u0020\u00a0\u202f]*(?=%)/gu,'$1');
+  if (compact(row.target)!==compact(proposal.target)) return false;
+  const forms=s=>s.match(/\d([\u0020\u00a0\u202f]*)%/gu)?.map(v=>v.slice(1)) || [];
+  const wanted=forms(proposal.target);
+  return !(proposal.evidence||[]).some(e=>{
+    if (!(e.kind==='reference' || e.kind==='cat' && ['TB','note'].includes(e.resource))) return false;
+    const excerpt=String(e.excerpt || '');
+    if (forms(excerpt).some(form=>wanted.includes(form))) return true;
+    const noSpace=/(?:no|without|uden|ingen) (?:a )?(?:space|mellemrum)/i.test(excerpt);
+    const space=/(?:insert|use|add|with|med|brug) (?:a |et )?(?:non.breaking )?(?:space|mellemrum)/i.test(excerpt);
+    return /%|percent|procent/i.test(excerpt) && (wanted.every(v=>v==='%') ? noSpace : space && !noSpace);
+  });
 }
 
 function readReviewedBatch(plan,response) {
@@ -210,7 +245,7 @@ function readReviewedBatch(plan,response) {
       }
     }
     const noChange = decision?.decision === 'keep' && !proposal ||
-      decision?.decision === 'edit' && proposal?.target === row.target;
+      decision?.decision === 'edit' && (proposal?.target === row.target || preferenceOnlyPercentChange(row,proposal));
     if (noChange && row.target.trim() && !plan.qaReview) {
       run.ready.set(row.id,row);
       if (run.mode==='each') decisionCache.set(row.id,{key:decisionKey(row,run.instruction)});
@@ -225,7 +260,7 @@ function readReviewedBatch(plan,response) {
       continue;
     }
     const edit={id:row.id,before:row,target:proposal.target,originalTarget:proposal.target,
-      reason:proposal.reason,evidence:proposal.evidence||[],supported:proposal.automatic===true,decision:'edit'};
+      reason:proposal.reason,evidence:proposal.evidence||[],supported:proposal.automatic===true,decision:'edit',proofread:!plan.qaReview && row.confirmed===true};
     if (plan.qaReview) {
       edit.qaReview=plan.qaReview;
       edit.qaIssue=plan.findings.find(issue=>issue.id===row.id);
@@ -292,7 +327,7 @@ async function receiveReviewBatch(plan,response) {
   }
   const eligible=[];
   for (const edit of run.candidates) {
-    if (edit.supported && edit.evidence.length) {
+    if (edit.supported && edit.evidence.length && !edit.proofread) {
       if (edit.decision==='exception') await applyException(run,edit);
       else eligible.push(edit);
       if (!reviewCurrent(run)) return;
@@ -350,13 +385,18 @@ async function confirmReviewed(run,rows) {
 
 async function afterReview(run) {
   if (!reviewCurrent(run)) return;
+  if (run.waitingForSave) {
+    run.stage='awaitingSave';
+    showStage(run,'Saved targets reviewed',run.reviewed+' of '+run.total+' reviewed. '+draftStatus(snap)+' Review resumes after saving.');
+    return;
+  }
   if (run.mode==='each') {
     const unchanged=[...run.ready.values()].filter(row=>C.phraseConfirmable(row,snap.jobStatus) && snap.segments.some(s=>s.id===row.id && C.same(s,row)));
     if (unchanged.length) {
       run.stage='awaitingQA';
       const confirm=async()=>{ if (await confirmReviewed(run,unchanged)) return runPhraseQA(undefined,run); };
       setQuestion({title:unchanged.length+' '+(unchanged.length===1?'target needs':'targets need')+' no edits. Confirm and run QA?',
-        detail:'Phrase will save confirmed translations to writable project memories.',
+        detail:(run.held.size?run.held.size+' item(s) still need attention. ':'')+'Phrase will save confirmed translations to writable project memories.',
         actions:[{label:'Confirm and run QA',primary:true,run:confirm},{label:'Run QA only',run:()=>runPhraseQA(undefined,run)}],
         cancelLabel:'Later',onCancel:()=>{run.resume=confirm;renderRunSummary();}});
       return;
@@ -377,9 +417,9 @@ async function afterReview(run) {
   }
   let rows=[...run.ready.values()];
   if (run.mode==='batch') {
-    rows=rows.filter(row=>!run.held.has(row.id));
+    rows=rows.filter(row=>row.confirmed===false && !run.held.has(row.id));
     run.stage='approval';
-    const detail=run.written+' draft edits saved. '+rows.length+' reviewed targets are ready to confirm.';
+    const detail=run.written+' draft edits saved. '+rows.length+' reviewed targets are ready to confirm.'+(run.held.size?' Still to review: '+[...run.held.keys()].map(id=>/^\\d+$/.test(id)?'#'+id:id).join(', ')+'.':'');
     showStage(run,'Drafts ready for review',detail);
     if (rows.length) {
       const confirm=async()=>{
@@ -387,7 +427,7 @@ async function afterReview(run) {
       };
       setQuestion({title:'Confirm '+rows.length+' reviewed '+(rows.length===1?'target':'targets')+'?',
         detail, actions:[{label:'Confirm and run QA',primary:true,run:confirm},
-          {label:'Inspect changes',run:()=>{setQuestion(null);showProposals();const log=$('changeHistory');if(log)log.open=true;run.resume=confirm;renderRunSummary();}}],
+          {label:'Inspect changes',run:()=>{setQuestion(null);showProposals();run.resume=confirm;renderRunSummary();openChanges();}}],
         onCancel:()=>{run.resume=confirm;renderRunSummary();},cancelLabel:'Later'});
       return;
     }
@@ -612,11 +652,18 @@ setInterval(async()=>{
 let checkingSuggestions=false;
 async function checkOpenSuggestions() {
   const owner=tab, run=reviewRun;
-  if (checkingSuggestions || busy || !run || !proposals.some(p=>p.before?.nativeId) || !reviewCurrent(run)) return;
+  if (checkingSuggestions || busy || !run || (!run.waitingForSave && !proposals.some(p=>p.before?.nativeId)) || !reviewCurrent(run)) return;
   checkingSuggestions=true;
   try {
     const view=await rpc('snapshot');
-    if (busy || tab!==owner || !reviewCurrent(run) || view.unsaved>0) return;
+    if (busy || tab!==owner || !reviewCurrent(run) || view.viewSignature!==run.view) return;
+    if (view.unsaved>0) {
+      snap.unsaved=view.unsaved; snap.pendingIds=view.pendingIds;
+      if (!run.waitingForSave) {run.waitingForSave=true;showProposals();}
+      renderDraftNotice();
+      return;
+    }
+    if (run.waitingForSave && view.unsaved===0) return await guard(()=>refreshSuggestions(false));
     const visible=new Map(view.segments.map(row=>[row.id,row]));
     const obsolete=proposals.filter(edit=>visible.has(edit.id) && !C.same(edit.before,visible.get(edit.id)));
     if (!obsolete.length) return;

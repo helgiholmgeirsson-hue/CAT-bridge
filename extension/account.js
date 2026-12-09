@@ -3,11 +3,16 @@
   const config = root.CATConfig.account;
   const key = 'catbridge.accountSession';
   const previous = 'catbridge.previousSignIn';
+  const until='catbridge.signInUntil', ownerKey='catbridge.referenceOwner';
+  const duration=14*86400000;
+  const deadline=()=>Number(localStorage.getItem(until)) || 0;
+  let renewing=null;
   const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const random = size => encode(crypto.getRandomValues(new Uint8Array(size)));
 
   async function session() {
     if (!config) return null;
+    if (deadline() && deadline()<=Date.now()) {await signOut();return null;}
     const saved = (await chrome.storage.session.get(key))[key];
     return saved?.expires > Date.now() + 15000 && typeof saved.token === 'string' ? saved : null;
   }
@@ -41,7 +46,10 @@
     const lifetime = Math.min(Number(result.expires_in), 86400);
     if (result.token_type?.toLowerCase() !== 'bearer' || !/^[\w.-]{40,16000}$/.test(result.access_token || '')
       || !Number.isFinite(lifetime) || lifetime <= 30) throw Error('The sign-in service returned an invalid session.');
-    const saved = {token: result.access_token, expires: Date.now() + lifetime * 1000};
+    const end=interactive || !deadline()?Date.now()+duration:deadline();
+    if (end<=Date.now()) throw Error('Sign in again to start a new session.');
+    localStorage.setItem(until,String(end));
+    const saved = {token: result.access_token, expires: Math.min(end,Date.now() + lifetime * 1000)};
     await chrome.storage.session.set({[key]: saved});
     localStorage.setItem(previous,provider);
     return saved;
@@ -52,14 +60,18 @@
     if (saved || !config) return saved;
     const provider=localStorage.getItem(previous);
     if (!['google','email'].includes(provider)) return null;
-    try {return await signIn(provider,false);}
-    catch {return null;}
+    renewing ??= signIn(provider,false).catch(()=>null).finally(()=>{renewing=null;});
+    return renewing;
   }
 
   async function signOut() {
+    const owner=localStorage.getItem(ownerKey);
+    if(owner) await root.CATReferenceStore?.signOut(owner);
+    localStorage.removeItem(until);localStorage.removeItem(ownerKey);
     localStorage.removeItem(previous);
     if (config) await chrome.storage.session.remove(key);
   }
 
-  root.CATAccount = {config, session, resume, signIn, signOut};
+  root.CATAccount = {config, session, resume, signIn, signOut,deadline,
+    setOwner:id=>{if(typeof id==='string' && id) localStorage.setItem(ownerKey,id);}};
 })(globalThis);

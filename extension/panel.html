@@ -38,11 +38,12 @@
     <button id="jobReferences" aria-controls="jobSources" hidden>References</button>
     <details id="moreTools"><summary aria-label="More options" title="More options">⋯</summary>
       <div class="tools-menu">
-        <button id="refreshDiscovery" hidden>Refresh Discovery</button>
+        <button id="refreshReview" hidden>Refresh review</button>
+        <button id="chooseReviewScope" hidden>Review scope</button>
         <button id="backToJobs" hidden>Back to jobs</button>
         <button class="nav" data-tab="discovery" aria-controls="discovery">Discovery details</button>
         <button class="nav" data-tab="segments" aria-controls="segments">All segments</button>
-        <button id="openHistory" hidden>Change history</button>
+        <button id="openHistory" hidden>View changes</button>
         <button class="nav" data-tab="qa" aria-controls="qa">QA results</button>
         <button class="nav" data-tab="setup" aria-controls="setup">Settings</button>
       </div>
@@ -55,6 +56,7 @@
 </section>
 <div id="toolTray" hidden>
   <div class="tray-heading"><button id="closeTool" class="quiet">Back</button></div>
+<div class="tab" id="changes" hidden><section id="reviewHistory"></section></div>
 <div class="tab" id="discovery" hidden>
   <section class="segcard" aria-labelledby="discoveryTitle">
     <div class="jobline"><h2 id="discoveryTitle">Discovery</h2><select id="discoveryMode" aria-label="Discovery for this job">
@@ -79,6 +81,16 @@
     <div id="discoverySourceAccess" hidden></div>
     <div id="assignmentChoices" hidden></div>
     <div id="privateReferences" hidden></div>
+    <div class="jobline"><span id="clientLabel" class="sub"></span><button id="chooseClient" class="quiet" hidden>Choose client</button></div>
+    <div id="clientPicker" hidden><label for="clientName">Which client is this project for?</label>
+      <input id="clientName" list="clientNames" maxlength="160" placeholder="Choose or enter a client"><datalist id="clientNames"></datalist>
+      <div class="toolbar"><button id="setClient">Save</button><button id="cancelClient">Cancel</button></div></div>
+    <section id="loadedReferences" aria-labelledby="loadedTitle" hidden>
+      <div class="reference-heading"><h3 id="loadedTitle">This job</h3><span id="includedCount" class="sub" role="status"></span></div>
+      <label class="include-all" for="includeAllReferences"><input id="includeAllReferences" type="checkbox"> Include all</label>
+      <div id="referenceSources"></div>
+    </section>
+    <section id="recentReferences" hidden><h3>Recent &amp; client references</h3><div id="recentSources"></div></section>
     <div class="drop-zone" id="referenceDrop" role="group" aria-labelledby="dropTitle">
       <strong id="dropTitle">Drop files or folders here</strong>
       <p class="sub">Examples: Style Guide, Glossary, client reference files, etc.</p>
@@ -88,11 +100,6 @@
     <input id="referenceFolder" type="file" webkitdirectory multiple hidden>
     <label for="referenceLink">Fetch from</label>
     <form id="referenceLinkForm" class="reference-link-form"><input id="referenceLink" inputmode="url" placeholder="Website, shared folder or file link" required><button id="addReferenceLink" type="submit">Fetch</button></form>
-    <section id="loadedReferences" aria-labelledby="loadedTitle" hidden>
-      <div class="reference-heading"><h3 id="loadedTitle">Loaded material</h3><span id="includedCount" class="sub" role="status"></span></div>
-      <label class="include-all" for="includeAllReferences"><input id="includeAllReferences" type="checkbox"> Include all</label>
-      <div id="referenceSources"></div>
-    </section>
     <details class="discovery-help"><summary>Paste reference text</summary>
       <textarea id="references" rows="4" maxlength="36000" aria-label="Reference text" placeholder="Paste style guidance or terminology"></textarea>
     </details>
@@ -173,7 +180,7 @@
   <h2>Phrase diagnostics</h2><p class="sub">The structural report excludes copy, URLs, HTML, class values, credentials and screenshots.</p><div class="toolbar"><button id="diagnose">Generate report</button><button id="downloadReport" disabled>Download JSON</button><button id="pick">Inspect next clicked element</button></div><pre id="diagnostics" hidden></pre>
   <h2>Manual read mapping</h2><p class="sub">Use when the built-in layout is unavailable. Segment selectors are relative to each row. Clear the mapping to return to built-in reading.</p><textarea id="mapping" rows="12" spellcheck="false"></textarea><div class="toolbar"><button id="applyMap">Apply map</button><button id="resetMap">Reset map</button></div>
   </details>
-  <p class="sub">Version 0.9.8</p>
+  <p class="sub">Version 0.9.9</p>
 </div>
 </div>
 <section id="chat" aria-label="Chat">
@@ -185,6 +192,8 @@
         <div class="toolbar"><button id="promptAdd" class="primary">Add reference material</button><button id="promptSkip">Not now</button></div>
       </div>
     </section>
+    <div id="inlineSources" hidden></div>
+    <div id="draftNotice" class="segcard" role="status" hidden></div>
     <section id="tasks" aria-labelledby="taskHeading" hidden>
       <h2 id="taskHeading">What would you like to do?</h2>
       <div id="modeChoices" class="mode-choices" hidden>
@@ -208,7 +217,6 @@
     </section>
     <div id="proposals"></div>
     <section id="runSummary" class="segcard" aria-live="polite" hidden></section>
-    <div id="reviewHistory"></div>
   </div>
   <div id="composer" class="composer">
     <div id="linguistIntro" class="linguist-note" hidden>
@@ -223,4 +231,4 @@
     </div>
   </div>
 </section>
-</main><footer id="activity"><span class="activity-mark" aria-hidden="true"><i></i><i></i><i></i></span><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="job-list.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="source-panel.js"></script><script src="review-repetitions.js"></script><script src="review-comments.js"></script><script src="review-qa.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>
+</main><footer id="activity"><span class="activity-mark" aria-hidden="true"><i></i><i></i><i></i></span><span id="event" role="status">Ready.</span></footer><script src="config.js"></script><script src="core.js"></script><script src="phrase.js"></script><script src="phrase-connection.js"></script><script src="job-list.js"></script><script src="references.js"></script><script src="workspace.js"></script><script src="account.js"></script><script src="reference-store.js"></script><script src="source-panel.js"></script><script src="review-repetitions.js"></script><script src="review-comments.js"></script><script src="review-qa.js"></script><script src="review-flow.js"></script><script src="panel.js"></script></body></html>
