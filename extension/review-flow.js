@@ -672,13 +672,13 @@ async function checkOpenSuggestions() {
     const ids=new Set(obsolete.map(edit=>edit.id));
     proposals=proposals.filter(edit=>!ids.has(edit.id));
     for (const id of ids) {
-      run.held.set(id,'Edited in Phrase. Refresh suggestions to review the saved target.');
+      run.held.set(id,'Edited in Phrase. Refresh review to review the saved target.');
       decisionCache.delete(id);run.ready.delete(id);selectedProposals.delete(id);
     }
     snap.segments=snap.segments.map(row=>visible.get(row.id)||row);
     run.needsRefresh=true;
     showProposals();renderRunSummary();
-    event('A target changed in Phrase. Refresh suggestions to review the saved text.','waiting');
+    event('A target changed in Phrase. Refresh review to review the saved text.','waiting');
   } catch { /* Transient tab changes are handled by attachment and the next snapshot. */ }
   finally { checkingSuggestions=false; }
 }

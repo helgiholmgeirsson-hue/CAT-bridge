@@ -305,6 +305,16 @@ def run_in_chromium(token):
             panel.locator('#referenceFiles').set_input_files({'name': 'Style guide.docx',
                 'mimeType': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'buffer': document.getvalue()})
             expect(panel.locator('#referenceSources')).to_contain_text('Style guide.docx')
+            expect(panel.locator('#inlineSources #jobSources')).to_be_visible()
+            client_box=panel.locator('#referenceSources').get_by_role('checkbox',name='Save to client',exact=True)
+            panel_click(client_box)
+            panel.locator('#clientName').fill('Training client')
+            panel_click(panel.locator('#setClient'))
+            expect(client_box).to_be_checked()
+            expect(panel.locator('#clientLabel')).to_have_text('Client · Training client')
+            panel_click(client_box)
+            expect(client_box).not_to_be_checked()
+            expect(panel.locator('#includedCount')).to_have_text('1 of 1 included')
             panel_click(panel.locator('[data-tab="discovery"]'))
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#toolTray')).to_be_hidden(timeout=12000)
@@ -610,6 +620,8 @@ def run_in_chromium(token):
             expect(panel.locator('#applySuggestion')).to_be_enabled()
             panel_click(panel.locator('#applySuggestion'))
             expect(trial.frame_locator('iframe').locator('[data-position="1"] .twe_target .te_text_container')).to_have_text('Din fødselsdag – din gave')
+            expect(trial.frame_locator('iframe').locator('[data-position="1"] .twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed',timeout=12000)
+            expect(panel.locator('#attach')).to_be_enabled()
             assert live.evaluate('fixture.rows.every(r=>r.confirmed) && fixture.rows[0].target==="50% rabat"')
             assert live.evaluate("document.querySelector('#job-status-button').textContent")=='New'
             # Rereading a draft also resumes automatically after Phrase saves it.

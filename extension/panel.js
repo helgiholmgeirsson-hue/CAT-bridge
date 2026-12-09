@@ -814,14 +814,15 @@ function rememberProposalDrafts() {
   }
 }
 
-async function refreshSuggestions(checkScope=false) {
+async function refreshSuggestions(checkScope=false,wholeView=false) {
   if (!snap?.nativePhrase) return;
   const attached=tab, version=revision, previous=reviewRun;
   const current=()=>tab===attached && revision===version;
   const recheck=proposals.find(edit=>edit.needsReferenceCheck)?.recheck;
-  const scope=previous?.instructionScope || previous?.selectedScope || (selected.size ? new Set(selected) : null);
-  let qa=Boolean(previous?.baseline || proposals.some(edit=>edit.qaReview));
-  const instruction=previous?.instruction || recheck?.instruction || (qa?'Review the current Phrase QA findings.':previewTask().instruction);
+  const scope=wholeView?null:previous?.instructionScope || previous?.selectedScope || (selected.size ? new Set(selected) : null);
+  const previousQA=Boolean(previous?.baseline || proposals.some(edit=>edit.qaReview));
+  let qa=previousQA && !checkScope && !wholeView;
+  const instruction=previousQA && !qa ? previewTask().instruction : previous?.instruction || recheck?.instruction || previewTask().instruction;
   event('Refreshing review from Phrase…');
   const live=await rpc('snapshot');
   if (!current()) return;
@@ -842,7 +843,7 @@ async function refreshSuggestions(checkScope=false) {
   decisionCache.clear();
   refreshedDecisions=null;
   if (checkScope && !qa && !scope && mixedReviewScope(snap.segments) && !storedScope()) {
-    return chooseJobScope(()=>refreshSuggestions(false));
+    return chooseJobScope(()=>refreshSuggestions(true,wholeView));
   }
   setQuestion(null); referencePrompt=false; closeInlineSources(); toggle('chat');
   const run=newReview('each');
@@ -1169,7 +1170,7 @@ function proposalIssue(edit,previewOnly=false) {
   const original=edit.qaReview || edit.proofread ? {...edit.before,confirmed:false} : edit.before;
   if (snap?.nativePhrase && !previewOnly && original.readOnly !== false) {
     return original.readOnly === true ? 'Preview only · Phrase reports this target is read-only.'
-      : 'Preview only · CB could not verify write access. Open More → Refresh Discovery to check again.';
+      : 'Preview only · CB could not verify write access. Open More → Refresh review to check again.';
   }
   if (!(snap?.demo ? eligible(original) : previewOnly ? C.phraseReviewable(original) : draftable(original))) return 'The segment is outside the editable scope.';
   try {
@@ -1182,8 +1183,12 @@ function proposalIssue(edit,previewOnly=false) {
   return '';
 }
 
+function scopeCandidates(rows) {
+  const writable=snap?.readOnly===false || (snap?.readOnly===undefined && rows.some(draftable));
+  return rows.filter(row=>C.phraseReviewable(row,true) && (!writable || row.readOnly!==true || selected.has(row.id)));
+}
 function mixedReviewScope(rows) {
-  const available=rows.filter(row=>C.phraseReviewable(row,true));
+  const available=scopeCandidates(rows);
   return available.some(row=>row.confirmed) && available.some(row=>!row.confirmed);
 }
 function storedScope() {
@@ -1191,10 +1196,10 @@ function storedScope() {
   return key ? localStorage.getItem(key) : null;
 }
 function includeConfirmedRows() {
-  return storedScope()==='all' || !snap.segments.some(row=>C.phraseReviewable(row,true) && !row.confirmed);
+  return storedScope()==='all' || !scopeCandidates(snap.segments).some(row=>!row.confirmed);
 }
 function chooseJobScope(run,force=false) {
-  const available=snap.segments.filter(row=>C.phraseReviewable(row,true));
+  const available=scopeCandidates(snap.segments);
   if (!mixedReviewScope(available) || (!force && storedScope())) return run();
   const pick=async scope=>{
     const key=jobPreferenceKey('reviewScope');
@@ -1212,8 +1217,8 @@ function draftStatus(view) {
     'Waiting for Phrase to identify or save the active draft.';
 }
 function reviewableTargets() {
-  const writable=snap.readOnly===false || (snap.readOnly===undefined && snap.segments.some(draftable));
-  return snap.segments.filter(row=>C.phraseReviewable(row,includeConfirmedRows() || selected.has(row.id)) && (!writable || row.readOnly!==true || selected.has(row.id)));
+  const confirmed=includeConfirmedRows();
+  return scopeCandidates(snap.segments).filter(row=>!row.confirmed || confirmed || row.readOnly===true || selected.has(row.id));
 }
 
 const canApplyProposal=edit=>!proposalIssue(edit);
@@ -1301,7 +1306,7 @@ async function writeAndObserve(before,target,confirmed,perform,explanation,repet
   ensureCurrent();
   const visible=await rpc('reveal',{id:before.id,position:before.position,highlight:true,viewSignature:snap.viewSignature});
   ensureCurrent();
-  if (!C.same(before,visible)) throw Error('The visible target changed. Refresh suggestions before applying.');
+  if (!C.same(before,visible)) throw Error('The visible target changed. Refresh review before applying.');
   const repeats=repeatRows.map(row=>({row,saved:rememberOriginal(row,target,confirmed,row.id===group?null:group,explanation)}));
   const saved=rememberOriginal(before,target,confirmed,before.id===group?null:group,explanation);
   try {
@@ -1643,6 +1648,7 @@ function renderProposal(edit,updateBatch,count) {
       link.title='Show segment '+edit.id+' in Phrase';
       meta.append(link);
     } else meta.append(node('strong','Segment '+edit.id));
+    if (edit.before.confirmed===true) meta.append(node('span','Confirmed','sub'));
     meta.append(node('span',(proposalIndex+1)+' of '+count,'sub'));
   }
   card.append(meta);
@@ -1774,7 +1780,7 @@ function followSuggestion(edit) {
       timer=setTimeout(()=>{if (relevant()) {locatingSegment=edit;renderActivity();}},180);
       const row=await rpc('reveal',{id:edit.id,position:edit.before.position,highlight:true,viewSignature:view,qaIssue:edit.qaIssue});
       if (!relevant()) return;
-      if (!C.same(edit.before,row)) throw Error('This segment changed in Phrase. Refresh suggestions before applying.');
+      if (!C.same(edit.before,row)) throw Error('This segment changed in Phrase. Refresh review before applying.');
       verifiedSuggestion=edit;
       if (edit.navigationProblem) event('Segment '+edit.id+' is visible in Phrase.','ready');
       delete edit.navigationProblem;
@@ -2602,6 +2608,7 @@ async function executeRequest(plan) {
   if (!plan.reviewRun && !plan.qaReview && !plan.commentCheck) bubble('user',data.message);
   abort=new AbortController();
   event(plan.commentCheck?'Reviewing a Phrase comment…':plan.qaReview?'Reviewing Phrase QA findings…':
+    plan.data.jobContext?.reviewScope==='proofreading'?'Proofreading confirmed targets…':
     plan.reviewRun?'Preparing edit suggestions…':'Processing '+rows.length+' segment(s)…');
   let response;
   try {
@@ -2658,7 +2665,7 @@ async function executeRequest(plan) {
     const stale=plan.rows.filter(old=>!C.same(old,snap.segments.find(row=>row.id===old.id)));
     if (stale.length) {
       const ids=new Set(stale.map(row=>row.id));
-      for (const row of stale) plan.reviewRun.held.set(row.id,'Edited in Phrase while suggestions were being prepared. Refresh Discovery to review the saved target.');
+      for (const row of stale) plan.reviewRun.held.set(row.id,'Edited in Phrase while suggestions were being prepared. Refresh review to read the saved target.');
       plan={...plan,rows:plan.rows.filter(row=>!ids.has(row.id))};
     }
     return receiveReviewBatch(plan,response);
@@ -2718,10 +2725,10 @@ set('scanView',scanView);
 set('runDiscovery',runDiscovery);
 set('refreshReview',()=>refreshSuggestions(true));
 set('reviewAgain',()=>refreshSuggestions(true));
-set('chooseReviewScope',async()=>{await validateChatContext();return chooseJobScope(()=>refreshSuggestions(false),true);});
+set('chooseReviewScope',async()=>{await validateChatContext();return chooseJobScope(()=>{selected.clear();return refreshSuggestions(true,true);},true);});
 $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
-  if(reviewRun)showStage(reviewRun,'Stopped','Verified changes are available in Change history.');
+  if(reviewRun)showStage(reviewRun,'Stopped','Verified changes are available under View changes.');
   revision++;
   discoveryTicket++;
   autoAttachPending=false;

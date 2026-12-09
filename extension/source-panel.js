@@ -68,7 +68,7 @@
         if(scope===owner) catalogue=view;
       }).catch(error=>{
         if(scope!==owner) return;
-        remembered=null;
+        remembered=before;
         status='Could not save job references on this device. '+error.message;
         event(status);render();
       });
@@ -461,7 +461,9 @@
       sourceVersion++;
       const id = existing?.id || `ref-${++sequence}`;
       const candidate={...source,bytes:source.bytes ?? cache?.size(source), google:source.kind==='drive' || (automatic && W.grants().length>0), id, key, selectionId, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)};
-      if (!existing && cache?.budget([...loadedItems().filter(item=>!excluded.has(item.selectionId)),candidate])) {
+      const activeItems=loadedItems().filter(item=>item!==existing && !excluded.has(item.selectionId))
+        .map(item=>item===pasted?{text:$('references').value}:item);
+      if (cache?.budget([...activeItems,candidate])) {
         excluded.add(selectionId);
         const note='Some references exceed the active selection budget. Choose which to include.';
         if (!issues.includes(note)) issues.push(note);

@@ -66,15 +66,24 @@
       data.jobs.set(scope.job,job);
     }
     const items=[...job.files].filter(([id])=>data.docs.has(id)).map(([id,included])=>({source:data.docs.get(id),included}));
-    const other=[...new Set([...(client?.files || []),...data.recent])].filter(id=>!job.files.has(id) && data.docs.has(id));
+    const recent=data.recent.filter(id=>!client?.files.has(id) && !job.files.has(id)).slice(0,10);
+    const other=[...new Set([...(client?.files || []),...recent])].filter(id=>!job.files.has(id) && data.docs.has(id));
     return {items,pasted:job.pasted,pastedIncluded:job.pastedIncluded!==false,mode:job.mode,issues:job.issues||[],searchState:job.searchState,clientChoiceNeeded:job.clientChoiceNeeded,
       available:other.map(id=>data.docs.get(id)),saved:[...(client?.files || [])],
       client:client ? {id:client.id,name:client.name} : null, clients:[...data.clients.values()].map(({id,name})=>({id,name}))};
   }
-  function touch(data,id) {data.recent=[id,...data.recent.filter(other=>other!==id)].slice(0,10);}
+  function touch(data,id) {data.recent=[id,...data.recent.filter(other=>other!==id)];}
+  function trimRecent(data) {
+    const saved=new Set([...data.clients.values()].flatMap(client=>[...client.files]));
+    let others=0;
+    data.recent=data.recent.filter(id=>saved.has(id) || ++others<=10);
+  }
   function open(scope) {
     return change(scope.owner,data=>{
       data.expires=scope.expires || (data.expires || Date.now()+retention);
+      const view=jobView(data,scope);
+      for(const item of view.items.filter(item=>item.included).reverse()) touch(data,item.source.selectionId);
+      trimRecent(data);collectUnused(data);
       return jobView(data,scope);
     });
   }
@@ -94,7 +103,11 @@
       if ('issues' in delta) job.issues=delta.issues;
       if ('searchState' in delta) job.searchState=delta.searchState;
       if (delta.edits.length || delta.removed.length || delta.pasted) job.clientChoiceNeeded=false;
-      collectUnused(data);
+      const active=[...job.files].filter(([,on])=>on).map(([id])=>data.docs.get(id));
+      if (job.pasted && job.pastedIncluded!==false) active.push({text:job.pasted});
+      const problem=budget(active);
+      if (problem) throw Error(problem);
+      trimRecent(data);collectUnused(data);
       return jobView(data,scope);
     });
   }
@@ -108,7 +121,7 @@
         throw Error('This client already has 50 saved references. Clear Save to client on one to make room.');
       if (save) {data.docs.set(id,source);client.files.add(id);}
       else client.files.delete(id);
-      collectUnused(data);
+      trimRecent(data);collectUnused(data);
       return jobView(data,scope);
     });
   }
