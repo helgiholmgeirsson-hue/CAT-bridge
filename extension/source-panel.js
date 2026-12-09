@@ -45,7 +45,7 @@
     const externalFiles=()=>[...sources.values()];
     function track() {
       return {files:new Map(externalFiles().map(source=>[source.selectionId,{source,included:!excluded.has(source.selectionId)}])),
-        pasted:$('references').value,pastedIncluded:!excluded.has('pasted'),mode};
+        pasted:$('references').value,pastedIncluded:!excluded.has('pasted'),mode,issues:[...issues],searchState};
     }
     function remember() {
       if (!scope || !remembered) return writes;
@@ -59,6 +59,8 @@
       const delta={edits,removed};
       if (before.pasted!==next.pasted) delta.pasted=next.pasted;
       if (before.mode!==next.mode) delta.mode=next.mode;
+      if (before.searchState!==next.searchState) delta.searchState=next.searchState;
+      if (JSON.stringify(before.issues)!==JSON.stringify(next.issues)) delta.issues=next.issues;
       if (before.pastedIncluded!==next.pastedIncluded) delta.pastedIncluded=next.pastedIncluded;
       if (!removed.length && !edits.length && Object.keys(delta).length===2) return writes;
       writes=writes.then(async()=>{
@@ -98,6 +100,7 @@
           $('references').value=view.pasted;
           if (view.pastedIncluded) excluded.delete('pasted');else excluded.add('pasted');
           mode=view.mode || (mode==='basic'?'enhanced':mode);
+          issues=view.issues;searchState=view.searchState||'finished';
           const origin=externalFiles().find(s=>s.kind==='assignment' && s.contact);
           if(origin) contact=origin.contact;
           for(const source of sources.values()) if(source.origin && R.httpsUrl(source.origin)) seeds.add(source.origin);
@@ -496,6 +499,7 @@
             if (mode === 'basic' && sources.size) mode = 'enhanced';
             await remember();onContextChange();
           }
+          if (current()?.attachment === job.attachment) await remember();
           render();
           if (current()?.attachment === job.attachment) event(status || (sources.size
             ? sources.size + (sources.size === 1 ? ' reference' : ' references') + ' loaded for this job.'

@@ -157,7 +157,7 @@ async function startJobReview(message,rows,qa=null,existing=null,wholeView=false
       rows=rows.filter(r=>!dirty.has(r.id));
     }
   }
-  run.pending=[...rows];
+  run.pending=qa ? [...rows] : [...rows].sort((a,b)=>Number(a.confirmed)-Number(b.confirmed));
   run.scopeIds=new Set(rows.map(row=>row.id));
   run.instruction=message;
   run.candidates=[];
@@ -189,7 +189,8 @@ async function startJobReview(message,rows,qa=null,existing=null,wholeView=false
 
 async function requestReviewBatch(run,message) {
   if (!reviewCurrent(run)) return;
-  const rows=run.pending.splice(0,20);
+  const boundary=run.baseline ? -1 : run.pending.findIndex(row=>row.confirmed!==run.pending[0].confirmed);
+  const rows=run.pending.splice(0,boundary<0?20:Math.min(boundary,20));
   showStage(run,run.stage==='qa'?'Reviewing QA fixes':'Reviewing segments',
     run.stage==='qa'?'Reading the findings in Phrase.':run.reviewed+' of '+run.total+' reviewed');
   const findings=run.baseline ? rows.flatMap(row=>openRowWarnings(run.baseline.baseline,row).slice(0,1)) : [];
@@ -327,7 +328,7 @@ async function receiveReviewBatch(plan,response) {
   }
   const eligible=[];
   for (const edit of run.candidates) {
-    if (edit.supported && edit.evidence.length && !edit.proofread) {
+    if (edit.supported && edit.evidence.length) {
       if (edit.decision==='exception') await applyException(run,edit);
       else eligible.push(edit);
       if (!reviewCurrent(run)) return;

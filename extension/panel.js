@@ -2704,7 +2704,7 @@ set('scan',async()=>{await refresh();event('Mounted rows refreshed.');});
 set('scanView',scanView);
 set('runDiscovery',runDiscovery);
 set('refreshReview',()=>refreshSuggestions(true));
-set('chooseReviewScope',()=>chooseJobScope(()=>refreshSuggestions(true),true));
+set('chooseReviewScope',async()=>{await validateChatContext();return chooseJobScope(()=>refreshSuggestions(false),true);});
 $('discoverySegment').oninput=renderDiscoverySegment;
 $('stop').onclick=async()=>{
   if(reviewRun)showStage(reviewRun,'Stopped','Verified changes are available in Change history.');

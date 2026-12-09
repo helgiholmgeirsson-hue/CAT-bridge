@@ -139,10 +139,13 @@ async function testWorkspaceSources() {
   await CATAccount.signIn();
   assert(connection() === 'google-oauth2', 'Google is the default managed sign-in connection.');
   assert((await CATAccount.session()).token.length === 128, 'Managed sign-in stores only the verified-flow session.');
+  const sessionDeadline=CATAccount.deadline();
   await chrome.storage.session.remove('catbridge.accountSession');
   assert((await CATAccount.resume()).token.length===128 && !connection(), 'A returning user reuses the provider session silently.');
+  assert(CATAccount.deadline()===sessionDeadline, 'Silent renewal cannot extend the 14-day window.');
   await CATAccount.signOut();
   assert(await CATAccount.resume() === null, 'Signing out clears both the active session and the return preference.');
+  assert(!CATAccount.deadline(), 'Signing out clears the session deadline.');
   await CATAccount.signIn('email');
   assert(connection() === 'Username-Password-Authentication', 'Email uses the configured database connection.');
   await CATAccount.signOut();

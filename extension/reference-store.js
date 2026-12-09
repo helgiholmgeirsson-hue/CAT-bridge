@@ -62,12 +62,12 @@
     if (!job) {
       const defaults=[...(client?.files || [])];
       const tooMany=budget(defaults.map(id=>data.docs.get(id)).filter(Boolean));
-      job={files:new Map(defaults.map(id=>[id,!tooMany])),pasted:'',pastedIncluded:true,mode:'',clientChoiceNeeded:Boolean(tooMany)};
+      job={files:new Map(defaults.map(id=>[id,!tooMany])),pasted:'',pastedIncluded:true,mode:'',issues:[],searchState:'not_started',clientChoiceNeeded:Boolean(tooMany)};
       data.jobs.set(scope.job,job);
     }
     const items=[...job.files].filter(([id])=>data.docs.has(id)).map(([id,included])=>({source:data.docs.get(id),included}));
     const other=[...new Set([...(client?.files || []),...data.recent])].filter(id=>!job.files.has(id) && data.docs.has(id));
-    return {items,pasted:job.pasted,pastedIncluded:job.pastedIncluded!==false,mode:job.mode,clientChoiceNeeded:job.clientChoiceNeeded,
+    return {items,pasted:job.pasted,pastedIncluded:job.pastedIncluded!==false,mode:job.mode,issues:job.issues||[],searchState:job.searchState,clientChoiceNeeded:job.clientChoiceNeeded,
       available:other.map(id=>data.docs.get(id)),saved:[...(client?.files || [])],
       client:client ? {id:client.id,name:client.name} : null, clients:[...data.clients.values()].map(({id,name})=>({id,name}))};
   }
@@ -91,6 +91,8 @@
       if ('pasted' in delta) job.pasted=delta.pasted;
       if ('pastedIncluded' in delta) job.pastedIncluded=delta.pastedIncluded;
       if ('mode' in delta) job.mode=delta.mode;
+      if ('issues' in delta) job.issues=delta.issues;
+      if ('searchState' in delta) job.searchState=delta.searchState;
       if (delta.edits.length || delta.removed.length || delta.pasted) job.clientChoiceNeeded=false;
       collectUnused(data);
       return jobView(data,scope);
@@ -131,7 +133,7 @@
       for (const [id,source] of data.docs) {
         if (!source.google && !['drive'].includes(source.kind)) continue;
         data.docs.delete(id);data.recent=data.recent.filter(key=>key!==id);
-        for (const job of data.jobs.values()) job.files.delete(id);
+        for (const job of data.jobs.values()) { job.files.delete(id);job.issues=[];job.searchState='not_started'; }
         for (const client of data.clients.values()) client.files.delete(id);
       }
     });

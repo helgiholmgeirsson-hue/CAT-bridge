@@ -65,6 +65,8 @@ try:
         sources.evaluate('mockWorkspace()')
         sources.evaluate((root/'extension/source-panel.js').read_text())
         print(sources.evaluate('testWorkspacePanel()'))
+        sources.evaluate((root/'tests/reference_catalog_test.js').read_text())
+        print(sources.evaluate('testReferenceCatalogue()'))
         managed=open_panel_fixture({'width':320,'height':620})
         managed.add_style_tag(path=root/'extension/panel.css')
         for script in ('proposal_preview_test.js','workspace_test.js'):

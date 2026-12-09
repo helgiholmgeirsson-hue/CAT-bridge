@@ -73,5 +73,8 @@
   }
 
   root.CATAccount = {config, session, resume, signIn, signOut,deadline,
-    setOwner:id=>{if(typeof id==='string' && id) localStorage.setItem(ownerKey,id);}};
+    setOwner:id=>{if(typeof id==='string' && id) {
+      localStorage.setItem(ownerKey,id);
+      if (!deadline()) localStorage.setItem(until,String(Date.now()+duration));
+    }}};
 })(globalThis);
