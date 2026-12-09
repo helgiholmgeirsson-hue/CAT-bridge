@@ -185,6 +185,7 @@ async function phraseStateCommand(method, args, expectedJob) {
       workflow: safe(() => twe().jobParts.getOpenedJobParts()[0].workflowStep.name, '') || cfg.workflowStepName || '',
       jobStatus: safe(() => storeState('jobStatus').jobStatusState, null),
       ...pendingEdits(), client:projectClient(cfg),
+      activeId:safe(()=>String(table().getActiveSegment().model.displayPosition),null),
       settings: {
         autoPropagateRepetitions: get(cfg, '_repetitionSettings.autoPropagateRepetitions'),
         confirmRepetitions: get(cfg, '_repetitionSettings.confirmRepetitions'),

@@ -16,7 +16,8 @@ function renderRunSummary() {
   const box=$('runSummary');
   if (!box) return;
   const run=reviewRun;
-  box.hidden=!run || !workspaceOpen || (proposals.length && !run.held.size && ['review','qa'].includes(run.stage)) || Boolean(question);
+  const draftOnly=run?.stage==='awaitingSave' && [...run.held.values()].every(reason=>reason.startsWith('Waiting for the draft'));
+  box.hidden=!run || !workspaceOpen || draftOnly || (proposals.length && !run.held.size && ['review','qa'].includes(run.stage)) || Boolean(question);
   if (box.hidden) return;
   checkHandoff(run,snap);
   const wasOpen=box.querySelector('details')?.open;
@@ -389,7 +390,9 @@ async function afterReview(run) {
   if (!reviewCurrent(run)) return;
   if (run.waitingForSave) {
     run.stage='awaitingSave';
-    showStage(run,'Saved targets reviewed',run.reviewed+' of '+run.total+' reviewed. '+draftStatus(snap)+' Review resumes after saving.');
+    renderDraftNotice();
+    showStage(run,'Items to review');
+    event('Review resumes when Phrase saves the draft.','waiting');
     return;
   }
   if (run.mode==='each') {
@@ -660,7 +663,7 @@ async function checkOpenSuggestions() {
     const view=await rpc('snapshot');
     if (busy || tab!==owner || !reviewCurrent(run) || view.viewSignature!==run.view) return;
     if (view.unsaved>0) {
-      snap.unsaved=view.unsaved; snap.pendingIds=view.pendingIds;
+      snap.unsaved=view.unsaved; snap.pendingIds=view.pendingIds;snap.activeId=view.activeId;
       if (!run.waitingForSave) {run.waitingForSave=true;showProposals();}
       renderDraftNotice();
       return;
@@ -672,13 +675,13 @@ async function checkOpenSuggestions() {
     const ids=new Set(obsolete.map(edit=>edit.id));
     proposals=proposals.filter(edit=>!ids.has(edit.id));
     for (const id of ids) {
-      run.held.set(id,'Edited in Phrase. Refresh review to review the saved target.');
+      run.held.set(id,'Edited in Phrase. Use Refresh review to check the saved target.');
       decisionCache.delete(id);run.ready.delete(id);selectedProposals.delete(id);
     }
     snap.segments=snap.segments.map(row=>visible.get(row.id)||row);
     run.needsRefresh=true;
     showProposals();renderRunSummary();
-    event('A target changed in Phrase. Refresh review to review the saved text.','waiting');
+    event('A target changed in Phrase. Use Refresh review to read the saved text.','waiting');
   } catch { /* Transient tab changes are handled by attachment and the next snapshot. */ }
   finally { checkingSuggestions=false; }
 }

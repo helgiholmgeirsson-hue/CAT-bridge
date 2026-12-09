@@ -362,6 +362,7 @@
       snap.readOnly = job.readOnly;
       snap.unsaved = job.unsavedSegments;
       snap.pendingIds = job.pendingIds;
+      snap.activeId = job.activeId;
       snap.client = job.client;
       snap.repetitionSettings = job.settings;
       snap.jobTotal = view.total ?? job.totalSegments;
@@ -950,10 +951,23 @@
       if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
       if (before.target === replacement && before.confirmed === originalConfirmed) return current;
       if (current.confirmed) current = await setConfirmation(current,false,peers);
-      requireRunning();
-      if (current.target !== replacement) current = await applyTarget(current, replacement, true);
-      requireRunning();
-      return originalConfirmed ? setConfirmation(current,true,peers) : current;
+      try {
+        requireRunning();
+        if (current.target !== replacement) current = await applyTarget(current, replacement, true);
+        requireRunning();
+        return originalConfirmed ? await setConfirmation(current,true,peers) : current;
+      } catch(error) {
+        // If only CB's preliminary unconfirmation succeeded, recover it on a clean,
+        // independent segment. Never replace a target that changed during the operation.
+        if (before.confirmed && !cancelled && nativeCommand) {
+          const view=await stateView(currentView(doc)).catch(()=>null);
+          const live=view?.rows.find(row=>row.id===before.id);
+          if (view?.snap.unsaved===0 && sameRow({...before,confirmed:false},live) &&
+              !before.repetition && !before.firstRepetition && before.repetitionGroup==null)
+            await setConfirmation(live,true).catch(()=>{});
+        }
+        throw error;
+      }
     }
 
     const qaPanel = () => doc.querySelector('#qa-panel.active');

@@ -106,13 +106,14 @@ function renderDraftNotice() {
   const box=$('draftNotice');
   const pending=Boolean(snap?.nativePhrase && snap.unsaved>0 && currentDiscovery() && !referencePrompt && !discoveryRunning);
   box.hidden=!pending;
-  const key=pending?JSON.stringify([snap.jobId,snap.pendingIds,busy]):'';
+  const key=pending?JSON.stringify([snap.jobId,snap.pendingIds,snap.activeId,busy,reviewRun?.reviewed,reviewRun?.total]):'';
   if (box.dataset.view===key) return;
   box.dataset.view=key;
   box.replaceChildren();
   if (!pending) return;
-  box.append(node('p',draftStatus(snap)+' Other saved targets can be reviewed.'));
-  if (snap.pendingIds?.length===1 && snap.readOnly===false && canWritePhrase()) {
+  const progress=reviewRun?.waitingForSave ? reviewRun.reviewed+' of '+reviewRun.total+' reviewed. ' : '';
+  box.append(node('p',progress+draftStatus(snap)));
+  if (snap.pendingIds?.length===1 && snap.pendingIds[0]===snap.activeId && snap.readOnly===false && canWritePhrase()) {
     const id=snap.pendingIds[0];
     const save=button('Save draft & review',async()=>{
       const live=await rpc('snapshot');
@@ -546,7 +547,7 @@ function renderTasks() {
   const task=previewTask();
   const reviewing=Boolean(proposals.length || reviewRun?.needsRefresh);
   updateWorkSurface();
-  $('tasks').hidden=reviewing || Boolean(question) || referencePrompt || discoveryRunning || (!snap?.nativePhrase && !snap?.demo);
+  $('tasks').hidden=reviewing || Boolean(reviewRun?.waitingForSave) || Boolean(question) || referencePrompt || discoveryRunning || (!snap?.nativePhrase && !snap?.demo);
   $('question').hidden=!question;
   $('attach').disabled=busy;
   $('questionChoices').querySelectorAll('button').forEach(control=>control.disabled=busy || control.dataset.unavailable==='true');
@@ -554,6 +555,7 @@ function renderTasks() {
   $('send').disabled=busy || !snap;
   $('clearChat').disabled=busy || Boolean(question);
   $('previewTask').disabled=$('qaTask').disabled=busy;
+  for (const edit of proposals) updateProposalControls.get(edit)?.();
   $('proposals').hidden=Boolean(question) || referencePrompt;
   const choosing=Boolean(managed && !question && task && snap?.nativePhrase && !basicOnly && !workChosen);
   $('modeChoices').hidden=!choosing;
@@ -823,6 +825,8 @@ async function refreshSuggestions(checkScope=false,wholeView=false) {
   const previousQA=Boolean(previous?.baseline || proposals.some(edit=>edit.qaReview));
   let qa=previousQA && !checkScope && !wholeView;
   const instruction=previousQA && !qa ? previewTask().instruction : previous?.instruction || recheck?.instruction || previewTask().instruction;
+  rememberProposalDrafts();
+  clearProposals();setQuestion(null);
   event('Refreshing review from Phrase…');
   const live=await rpc('snapshot');
   if (!current()) return;
@@ -837,7 +841,6 @@ async function refreshSuggestions(checkScope=false,wholeView=false) {
   if (!current()) return;
   qa=Boolean(baseline);
   if (baseline && baseline.view!==live.viewSignature) throw Error('The Phrase QA view changed. Run QA again.');
-  rememberProposalDrafts();
   discovery=result;
   snap=result.snapshot;
   decisionCache.clear();
@@ -949,7 +952,8 @@ function finishDiscoveryNavigation(skipThreadChoice=false) {
   const editor=scan.complete?'Editor reviewed.':'Available segments reviewed.';
   text($('promptDetail'),sourcePanel.chooseDefaults()?'Choose which saved client references to include.':
     editor+(sourcePanel.hasIssues()?' Some reference sources need attention.':' No external references loaded.'));
-  text($('promptAdd'),basicOnly?'Sign in to add material':'Add references');
+  text($('referencePromptTitle'),sourcePanel.chooseDefaults()?'Choose client references':'Add reference material?');
+  text($('promptAdd'),basicOnly?'Sign in to add material':sourcePanel.chooseDefaults()?'Choose references':'Add references');
   toggle('chat');
   renderTasks();
   if (referencePrompt) {
@@ -1704,14 +1708,14 @@ function renderProposal(edit,updateBatch,count) {
     const keep=edit.decision==='keep' && edit.target===edit.before.target;
     const problem=(keep?'':proposalIssue(edit)) || edit.navigationProblem;
     text(issue,problem);
-    issue.hidden=!problem;
+    issue.hidden=!problem || (snap?.unsaved>0 && problem===draftStatus(snap));
     why.querySelector('.original-suggestion').hidden=edit.target===edit.originalTarget;
     if (snap?.nativePhrase && !edit.qaReview) {
       const count=reviewedRepetitions(edit).length+1;
       text(apply,count>1?'Apply & confirm · '+count+' occurrences':'Apply & confirm');
     }
     apply.hidden=keep;
-    apply.disabled=applying||Boolean(problem)||keep||
+    apply.disabled=busy||applying||Boolean(problem)||keep||
       Boolean(snap?.nativePhrase && !viewAllProposals && verifiedSuggestion!==edit);
     if (draftButton) draftButton.disabled=apply.disabled;
     if (checkbox) checkbox.disabled=apply.disabled;
@@ -2616,12 +2620,9 @@ async function executeRequest(plan) {
   } catch (error) {
     if (plan.revision!==revision) return;
     if (api && managed && error.code==='account_required') {
-      backendConnection=null;
-      globalThis.CATWorkspace.setOwner('');
-      await account.signOut();
-      await renderAccount();
-      renderAiTerms();
-      return authorizeAI(plan);
+      try {await account.signOut();} finally {await closeManagedWorkspace();}
+      event('Sign in again to reopen this job.');
+      return;
     }
     if (api && error.code==='pairing_token_mismatch') {
       forgetBackend();
