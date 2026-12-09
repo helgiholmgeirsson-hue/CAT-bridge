@@ -148,6 +148,15 @@ nav button { padding: 8px 4px; }
 .linguist-mark::after { content:''; position:absolute; left:2px; bottom:-3px; width:4px; height:4px; border-left:1.6px solid; border-bottom:1.6px solid; background:white; transform:skewY(-30deg); }
 .linguist-note { display:flex; align-items:flex-start; gap:9px; }
 #referencePrompt { margin:10px 0; }
+#inlineSources { padding:8px 0; }
+#inlineSources #jobSources { padding:0; }
+#clientLabel:empty { display:none; }
+#recentSources { max-height:min(13rem,30vh); overflow:auto; }
+.recent-card { padding:8px 0; border-top:1px solid var(--line); }
+.client-check { display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; }
+.client-check input { width:auto; min-width:0; margin:0; }
+#draftNotice p { margin:0 0 6px; }
+#changes .segcard { margin:4px 0; }
 #linguistIntro { margin:0 0 8px; }
 .linguist-mark.face { width:26px; height:22px; margin:5px 1px; border-radius:8px; background:#e5f1e9; }
 .linguist-mark.face::before { content:''; position:absolute; top:5px; left:6px; width:3px; height:3px; background:currentColor; border-radius:50%; box-shadow:8px 0 currentColor; }

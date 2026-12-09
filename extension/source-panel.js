@@ -7,7 +7,7 @@
     drive: 'Google Drive', website: 'Company site'};
   const modes = ['basic', 'enhanced', 'full'];
 
-  function create({current, request, guard, event, onContextChange, editorOnly, showSources, afterThreadSelection, jobPreferenceKey}) {
+  function create({current, request, guard, event, onContextChange, editorOnly, showSources, afterThreadSelection, jobPreferenceKey, referenceScope}) {
     const $ = id => document.getElementById(id);
     const put = (id, value) => { $(id).textContent = value; };
     const node = (name, value, css) => {
@@ -40,6 +40,124 @@
     let serviceChoice = 'both';
     let profileHelp = false;
 
+    const cache=root.CATReferenceStore;
+    let catalogue=null, scope=null, remembered=null, writes=Promise.resolve(), clientRequest=null;
+    const externalFiles=()=>[...sources.values()];
+    function track() {
+      return {files:new Map(externalFiles().map(source=>[source.selectionId,{source,included:!excluded.has(source.selectionId)}])),
+        pasted:$('references').value,pastedIncluded:!excluded.has('pasted'),mode,issues:[...issues],searchState};
+    }
+    function remember() {
+      if (!scope || !remembered || (scope.expires && referenceScope?.()?.owner!==scope.owner)) return writes;
+      const owner=scope, before=remembered, next=track();
+      remembered=next;
+      const edits=[...next.files].filter(([id,item])=>{
+        const old=before.files.get(id);
+        return !old || old.source!==item.source || old.included!==item.included;
+      }).map(([,item])=>item);
+      const removed=[...before.files.keys()].filter(id=>!next.files.has(id));
+      const delta={edits,removed};
+      if (before.pasted!==next.pasted) delta.pasted=next.pasted;
+      if (before.mode!==next.mode) delta.mode=next.mode;
+      if (before.searchState!==next.searchState) delta.searchState=next.searchState;
+      if (JSON.stringify(before.issues)!==JSON.stringify(next.issues)) delta.issues=next.issues;
+      if (before.pastedIncluded!==next.pastedIncluded) delta.pastedIncluded=next.pastedIncluded;
+      if (!removed.length && !edits.length && Object.keys(delta).length===2) return writes;
+      writes=writes.then(async()=>{
+        const view=await cache.update(owner,delta);
+        if(scope===owner) catalogue=view;
+      }).catch(error=>{
+        if(scope!==owner) return;
+        remembered=before;
+        status='Could not save job references on this device. '+error.message;
+        event(status);render();
+      });
+      return writes;
+    }
+    function attachStored(source,enabled=true) {
+      const existing=externalFiles().find(item=>item.selectionId===source.selectionId);
+      const id=existing?.id || 'ref-'+(++sequence);
+      sources.set(id,{...source,id});
+      if (enabled) excluded.delete(source.selectionId);else excluded.add(source.selectionId);
+    }
+    async function restore() {
+      const candidate=referenceScope?.();
+      if (!candidate || !cache || editorOnly()) return false;
+      const attachment=current()?.attachment;
+      await writes;
+      if(current()?.attachment!==attachment) return false;
+      if (scope?.owner===candidate.owner && scope.job===candidate.job && remembered) return false;
+      scope=candidate;loadSelection();
+      try {
+        const view=await cache.open(candidate);
+        if(scope!==candidate || current()?.attachment!==attachment) return false;
+        catalogue=view;
+        const prior=externalFiles();
+        if (view.items.length || view.pasted) {
+          sources.clear();
+          for(const {source,included} of view.items) attachStored(source,included);
+          for(const item of prior) if(!externalFiles().some(s=>s.selectionId===item.selectionId)) attachStored(item,true);
+          $('references').value=view.pasted;
+          if (view.pastedIncluded) excluded.delete('pasted');else excluded.add('pasted');
+          mode=view.mode || (mode==='basic'?'enhanced':mode);
+          issues=view.issues;searchState=view.searchState||'finished';
+          const origin=externalFiles().find(s=>s.kind==='assignment' && s.contact);
+          if(origin) contact=origin.contact;
+          for(const source of sources.values()) if(source.origin && R.httpsUrl(source.origin)) seeds.add(source.origin);
+        }
+        remembered=track();
+        // New jobs inherit client defaults without changing earlier jobs.
+        if (view.items.length && !view.mode) {
+          await cache.update(candidate,{edits:[],removed:[],mode});
+        }
+        render();return Boolean(view.items.length || view.pasted);
+      } catch(error) {
+        if(scope===candidate) {scope=null;issues.push('Job references could not be restored. '+error.message);render();}
+        return false;
+      }
+    }
+    function activeLimit(items) {
+      const issue=cache?.budget(items.map(item=>item===pasted?{text:$('references').value}:item));
+      if(issue) throw Error(issue);
+    }
+    async function setClient(source,save,choice) {
+      if (!scope) return;
+      const owner=scope;
+      if (!catalogue?.client && !choice && save) {
+        clientRequest=source;renderSources();$('clientName').focus();return;
+      }
+      await remember();
+      const view=await cache.saveClient(owner,source,save,choice);
+      if (scope!==owner) return;
+      clientRequest=null;catalogue=view;renderSources();
+    }
+    function clientCheck(source) {
+      const label=node('label',null,'client-check'), box=node('input');
+      box.type='checkbox';box.checked=Boolean(catalogue?.saved.includes(source.selectionId));
+      box.disabled=Boolean(active);
+      box.onchange=()=>{const save=box.checked;box.checked=!save;guard(()=>setClient(source,save));};
+      label.append(box,document.createTextNode('Save to client'));return label;
+    }
+    function renderLibrary() {
+      const list=$('recentSources');
+      if(!list) return;
+      list.replaceChildren();
+      $('clientPicker').hidden=!clientRequest;
+      $('chooseClient').hidden=!scope || Boolean(catalogue?.client) || !catalogue?.clients.length || Boolean(clientRequest);
+      $('clientLabel').textContent=catalogue?.client?'Client · '+catalogue.client.name:'';
+      $('clientNames').replaceChildren(...(catalogue?.clients||[]).map(client=>{const option=node('option');option.value=client.name;return option;}));
+      const available=(catalogue?.available||[]).filter(s=>!externalFiles().some(item=>item.selectionId===s.selectionId));
+      $('recentReferences').hidden=!available.length;
+      for(const source of available) {
+        const card=node('div',null,'recent-card'),row=node('div',null,'jobline');
+        row.append(node('span',source.title),action('Add',async()=>{
+          activeLimit([...loadedItems().filter(included),source]);
+          if(mode==='basic') mode='enhanced';
+          attachStored(source);sourceVersion++;await remember();onContextChange();render();
+        }));
+        card.append(row,clientCheck(source));list.append(card);
+      }
+    }
     function loadedItems() {
       const items = [...sources.values()];
       if ($('references').value.trim()) items.push(pasted);
@@ -58,7 +176,7 @@
 
     function saveSelection() {
       if (!selectionStore) return;
-      // Only fingerprints of excluded sources are durable. File contents stay with this attachment.
+      // Keep compatible selection preferences for files imported before the local catalogue.
       const fingerprints = [...excluded].filter(id => id !== pasted.selectionId);
       if (fingerprints.length) localStorage.setItem(selectionStore, fingerprints.join('\n'));
       else localStorage.removeItem(selectionStore);
@@ -88,6 +206,7 @@
       // A native click already toggled the box. Show the committed choice while the guard checks the job.
       syncChecks();
       return guard(() => {
+        if (checked) activeLimit([...new Set([...loadedItems().filter(included),...items])]);
         if (mode === 'basic' && checked) {
           for (const source of loadedItems()) excluded.add(source.selectionId);
           mode = 'enhanced';
@@ -98,6 +217,7 @@
           else excluded.add(source.selectionId);
         }
         saveSelection();
+        void remember().then(renderSources);
         syncChecks();
         onContextChange();
       });
@@ -116,7 +236,7 @@
         const row = node('div', null, 'source-line');
         const title = node('label', source.title);
         title.htmlFor = checkbox.id;
-        row.append(title, node('small', labels[source.kind] || 'Reference text'));
+        row.append(title, node('small', (labels[source.kind] || 'Reference text')+(source.partial?' · excerpt':'')));
         if (source.url) {
           const link = node('a', 'Open source');
           link.href = source.url;
@@ -124,7 +244,8 @@
           link.rel = 'noopener noreferrer';
           row.append(link);
         }
-        const remove = action('×', () => {
+        if (scope && source!==pasted) row.append(clientCheck(source));
+        const remove = action('×', async () => {
           const affectsReview = included(source);
           if (source === pasted) $('references').value = '';
           else sources.delete(source.id);
@@ -137,6 +258,7 @@
             $('referenceDraftText').value = '';
           }
           if (source.origin && ![...sources.values()].some(other => other.origin === source.origin)) seeds.delete(source.origin);
+          await remember();
           if (affectsReview) onContextChange();
           status = '';
           render();
@@ -147,7 +269,7 @@
         card.append(checkbox, row, remove);
         list.append(card);
       }
-      syncChecks();
+      syncChecks();renderLibrary();
     }
 
     function action(label, run) {
@@ -174,7 +296,11 @@
 
     async function disconnectGoogle() {
       await W.disconnect();
+      if (scope) { await writes;await cache.disconnect(scope.owner); }
+      for(const [id,source] of sources) if(source.google || source.kind==='drive') sources.delete(id);
       clearGoogleSources();
+      await remember();
+      if(scope) catalogue=await cache.open(scope);
       thread = '';
       issues = [];
       searchState = 'not_started';
@@ -293,6 +419,7 @@
     }
 
     function reset() {
+      void remember();scope=null;catalogue=null;remembered=null;clientRequest=null;
       active?.abort();
       active = null;
       mode = defaultMode();
@@ -320,21 +447,28 @@
     async function add(source, origin, automatic = false) {
       if (!source?.text?.trim() || !source.title) return;
       const url = R.sourceUrl(source.url);
-      const key = source.messageId ? [source.kind,source.messageId,source.kind === 'attachment' ? source.title : ''].join('/') : url?.href || `${source.kind}\n${source.title}\n${source.text.slice(0, 180)}`;
-      const existing = [...sources.values()].find(item => item.key === key);
-      if (!existing && sources.size >= 30) {
-        if (!issues.includes('The job has reached the 30-reference display limit.')) issues.push('The job has reached the 30-reference display limit.');
-        return;
-      }
-      if (existing && existing.text === source.text && existing.title === source.title && (automatic || !existing.automatic)) return;
+      const originKey=source.messageId ? [source.kind,source.messageId,source.kind==='attachment'?source.title:''].join('/') : url?.href;
+      const label=originKey || source.kind+'\n'+source.title;
       const controller = active;
       if (!controller) return;
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(label+'\n'+source.text));
       if (active !== controller || controller.signal.aborted) return;
       const selectionId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      const key=originKey || selectionId;
+      const existing=externalFiles().find(item=>item.key===key);
+      if (existing && existing.selectionId===selectionId && (automatic || !existing.automatic)) return;
+      if (existing && excluded.delete(existing.selectionId)) excluded.add(selectionId);
       sourceVersion++;
       const id = existing?.id || `ref-${++sequence}`;
-      sources.set(id, {...source, id, key, selectionId, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)});
+      const candidate={...source,bytes:source.bytes ?? cache?.size(source), google:source.kind==='drive' || (automatic && W.grants().length>0), id, key, selectionId, origin, automatic:existing ? existing.automatic && automatic : automatic, url: url?.href, title: source.title.slice(0, 180)};
+      const activeItems=loadedItems().filter(item=>item!==existing && !excluded.has(item.selectionId))
+        .map(item=>item===pasted?{text:$('references').value}:item);
+      if (cache?.budget([...activeItems,candidate])) {
+        excluded.add(selectionId);
+        const note='Some references exceed the active selection budget. Choose which to include.';
+        if (!issues.includes(note)) issues.push(note);
+      }
+      sources.set(id,candidate);
     }
 
     async function operation(action) {
@@ -368,8 +502,9 @@
           active = null;
           if (current()?.attachment === job.attachment && sourceVersion !== startingVersion) {
             if (mode === 'basic' && sources.size) mode = 'enhanced';
-            onContextChange();
+            await remember();onContextChange();
           }
+          if (current()?.attachment === job.attachment) await remember();
           render();
           if (current()?.attachment === job.attachment) event(status || (sources.size
             ? sources.size + (sources.size === 1 ? ' reference' : ' references') + ' loaded for this job.'
@@ -400,7 +535,7 @@
       live();
       const emailContact=W.contact(message);
       const text=R.cleanText(message.text);
-      await add({kind:'assignment',title:message.subject||file.name,text,
+      await add({kind:'assignment',title:message.subject||file.name,text,bytes:file.size,
         contact:emailContact,links:[...R.textLinks(text),...(message.links||[])]},file.name);
       live();
       issues.push(...message.issues||[]);
@@ -410,7 +545,7 @@
           const bytes=Uint8Array.from(atob(item.content),char=>char.charCodeAt(0));
           const ref=await readFile(new File([bytes],item.name),signal);
           live();
-          await add({...ref,kind:'attachment'},file.name);
+          await add({...ref,kind:'attachment',bytes:bytes.byteLength},file.name);
         } catch(error) {live();issues.push(item.name+' · '+error.message);}
       }
     }
@@ -436,7 +571,7 @@
             } else {
               const source = await readFile(file, signal);
               live();
-              await add({...source, title:title.slice(-180)});
+              await add({...source, bytes:file.size, title:title.slice(-180)});
               if (source.links?.length) foundLinks = true;
             }
           } catch (error) { live(); issues.push(title.slice(-120) + ' · ' + error.message); }
@@ -476,7 +611,7 @@
             const data = Uint8Array.from(atob(source.content), character => character.charCodeAt(0));
             const doc = await readFile(new File([data], source.title), signal);
             live();
-            await add({...doc, url: source.url}, links.length === 1 ? links[0] : undefined, automatic);
+            await add({...doc, bytes:data.byteLength, url: source.url}, links.length === 1 ? links[0] : undefined, automatic);
           } catch (error) { live(); issues.push(source.title + ' · ' + error.message); }
         } else {
           const text = R.cleanText(source.text);
@@ -573,6 +708,7 @@
       if (editorOnly() && next !== 'basic') throw Error('Sign in and enable AI to use additional Discovery sources.');
       if (next !== mode) onContextChange();
       mode = next;
+      void remember();
       status = '';
       $('referenceDraft').hidden = true;
       render();
@@ -599,6 +735,23 @@
       localStorage.setItem(modeKey, $('discoveryDefault').value);
       event('Default Discovery saved for new jobs.');
     };
+    $('chooseClient').onclick=()=>{clientRequest='project';renderSources();$('clientName').focus();};
+    $('setClient').onclick=()=>guard(async()=>{
+      const name=$('clientName').value.trim().slice(0,160);
+      if (!name || !clientRequest) return;
+      const known=catalogue.clients.find(client=>client.name.toLowerCase()===name.toLowerCase());
+      const choice=known || {id:'manual-'+crypto.randomUUID(),name};
+      if (clientRequest==='project') {
+        const owner=scope;await remember();const view=await cache.selectClient(owner,choice);
+        if (scope!==owner) return;
+        clientRequest=null;catalogue=view;
+        for(const item of view.items) attachStored(item.source,item.included);
+        if (view.items.length && mode==='basic') mode='enhanced';
+        await remember();onContextChange();render();
+      } else await setClient(clientRequest,true,choice);
+      $('clientName').value='';
+    });
+    $('cancelClient').onclick=()=>{clientRequest=null;renderSources();};
     $('chooseReferences').onclick = () => $('referenceFiles').click();
     $('chooseFolder').onclick = () => $('referenceFolder').click();
     $('includeAllReferences').onchange = e => selectItems(loadedItems(), e.target);
@@ -630,7 +783,10 @@
     $('references').oninput = () => {
       if (mode === 'basic' && $('references').value.trim()) mode = 'enhanced';
       if (!$('references').value.trim() && excluded.delete(pasted.selectionId)) saveSelection();
-      onContextChange();
+      if (cache?.budget(loadedItems().filter(included).map(item=>item===pasted?{text:$('references').value}:item))) {
+        excluded.add('pasted');status='Pasted text is excluded until there is room in the active selection.';
+      }
+      void remember();onContextChange();
       render();
     };
     $('findReferences').onclick = () => guard(full);
@@ -649,7 +805,7 @@
       await navigator.clipboard.writeText($('referenceDraftText').value);
       event('Draft copied.');
     });
-    return {render, reset, stop, full, setMode, defaultMode,
+    return {render, reset, stop, full, restore, flush:()=>writes, chooseDefaults:()=>Boolean(catalogue?.clientChoiceNeeded), setMode, defaultMode,
       selectionCount, hasReferences: () => selectionCount().included > 0,
       referenceText: () => included(pasted) ? $('references').value : '',
       needsSelection: () => mode === 'full' && choices.length > 0,

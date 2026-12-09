@@ -59,8 +59,15 @@ async function run() {
   rows[1].target='Translator’s saved target';
   assert.match((await act('update',{before:second,text:'Stale decision'})).adapterError,/changed/);
   api.setDirty(true);
-  assert.match((await act('update',{before:await read(2),text:'Overwrite'})).adapterError,/active edit/);
-  api.setDirty(false);
+  assert.match((await act('update',{before:await read(2),text:'Overwrite'})).adapterError,/unsaved draft/);
+  const pending=await act('snapshot',{});
+  assert.deepEqual([...pending.job.pendingIds],['1']);
+  const before=await read(1);
+  assert.match((await act('saveDraft',{before:{...before,target:'Another version'}})).adapterError,/changed/);
+  assert.equal((await act('saveDraft',{before})).confirmed,before.confirmed);
+  assert.equal((await act('snapshot',{})).job.unsavedSegments,0);
+  assert.equal(core.phraseReviewable({...before,confirmed:true},true),true);
+  assert.equal(core.phraseReviewable({...before,confirmed:true,locked:true},true),false);
   api.state.readOnlyMode.isReadOnlyMode=true;
   assert.equal(core.phraseReviewable(await read(2)),true);
   assert.match((await act('confirm',{before:await read(2),confirmed:true})).adapterError,/write access/);

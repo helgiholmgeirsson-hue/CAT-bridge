@@ -46,6 +46,15 @@ def fixture_model(messages, tools):
                                 'choices':['Client approved €50','Approval is pending']}}
         proof={'reason':'The requested amount is in the saved target.','commentQuote':request_text,'targetQuote':'50 €'}
         return dict(proof,action='resolve') if row['target']==corrected else dict(proof,action='edit',target=corrected)
+    if context['workflow']=='Translation' and any(r['source'] in ('Birthday banner','50% OFF','Footer label') for r in context['segments']):
+        changes=[]
+        for row in context['segments']:
+            if row['target'].endswith('gav e'):
+                changes.append({'id':row['id'],'target':row['target'].replace('gav e','gave'),'reason':'An unintended space splits a word.'})
+            if row['target']=='50% rabat':
+                changes.append({'id':row['id'],'target':'50 % rabat','reason':'General typography preference.',
+                                'evidence':[{'kind':'source','excerpt':'50% OFF'}]})
+        return {'answer':'','proposals':changes}
     if context['workflow']=='Translation' and context['jobContext']['rowsInView']==4:
         changes=[]
         for row in context['segments']:
@@ -96,17 +105,22 @@ def fixture_model(messages, tools):
             'evidence': [{'kind': 'qa', 'excerpt': warning['message']}],
         }]}
     if 'Automatic editing is requested.' in system:
-        assert discovery['mode'] == 'basic' and discovery['references'] is None
+        assert discovery['mode'] == 'full' and discovery['references']['sourcesIncluded']==3
         assert [row['id'] for row in context['segments']] == ['7']
         return {'answer': 'One justified correction.', 'proposals': [{
             'id': '7', 'target': QA_TARGET, 'reason': 'Fills a missing target.', 'automatic': True,
             'evidence': [{'kind': 'source', 'excerpt': 'Example source 7'}],
         }]}
-    if discovery['mode']=='basic' and [r['id'] for r in context['segments']]==['1']:
+    if [r['id'] for r in context['segments']]==['1'] and context['segments'][0]['target']=='Original A.':
         assert context['segments'][0]['target']=='Original A.'
         return {'answer':'','proposals':[]}
     assert discovery['mode'] == 'full'
     assert discovery['references'] == {'state': 'incomplete', 'sourcesRead': 4, 'sourcesIncluded': 3, 'issueCount': 2}
+    if all(row['confirmed'] for row in context['segments']):
+        assert context['jobContext']['reviewScope']=='proofreading'
+        return {'answer':'','proposals':[]}
+    if [row['id'] for row in context['segments']]==['7']:
+        return {'answer':'','proposals':[]}
     assert [row['id'] for row in context['segments']] == ['1', '7']
     assert context['references'] == f'Practice brief\n{REFERENCE}'
     assert [row['id'] for row in context['catEvidence']] == ['1', '7']
@@ -291,6 +305,16 @@ def run_in_chromium(token):
             panel.locator('#referenceFiles').set_input_files({'name': 'Style guide.docx',
                 'mimeType': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'buffer': document.getvalue()})
             expect(panel.locator('#referenceSources')).to_contain_text('Style guide.docx')
+            expect(panel.locator('#inlineSources #jobSources')).to_be_visible()
+            client_box=panel.locator('#referenceSources').get_by_role('checkbox',name='Save to client',exact=True)
+            panel_click(client_box)
+            panel.locator('#clientName').fill('Training client')
+            panel_click(panel.locator('#setClient'))
+            expect(client_box).to_be_checked()
+            expect(panel.locator('#clientLabel')).to_have_text('Client · Training client')
+            panel_click(client_box)
+            expect(client_box).not_to_be_checked()
+            expect(panel.locator('#includedCount')).to_have_text('1 of 1 included')
             panel_click(panel.locator('[data-tab="discovery"]'))
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#toolTray')).to_be_hidden(timeout=12000)
@@ -315,6 +339,7 @@ def run_in_chromium(token):
             panel_click(panel.locator('#continueReview'))
             expect(panel.locator('#linguistIntro')).to_be_hidden()
             panel_click(panel.locator('#previewTask'))
+            panel_click(panel.get_by_role('button',name='Review unconfirmed (2)',exact=True))
             expect(panel.locator('#questionTitle')).to_have_text('Accept AI processing terms')
             panel_click(panel.get_by_role('button', name='Accept and continue', exact=True))
             expect(panel.locator('#proposalTarget1')).to_have_value('En enkel dansk tekst.')
@@ -330,8 +355,8 @@ def run_in_chromium(token):
             expect(panel.locator('#event')).to_contain_text('Confirmed 1 of 1 written targets.')
             assert first.locator('.twe_target .te_text_container').text_content() == EDITED_TARGET
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
-            panel_click(panel.locator('#changeHistory > summary'))
-            panel_click(panel.get_by_role('button', name='Restore original', exact=True))
+            panel_click(panel.locator('#openHistory'))
+            panel_click(panel.locator('#changeHistory .jobline').get_by_role('button', name='Restore original', exact=True))
             expect(panel.locator('#event')).to_have_text('Restored the original target and confirmation state for #1.')
             assert first.locator('.twe_target .te_text_container').text_content() == ORIGINAL_TARGET
             expect(first.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
@@ -390,11 +415,12 @@ def run_in_chromium(token):
             expect(panel.locator('#status')).to_have_text('Phrase connected')
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.', timeout=12000)
             expect(panel.locator('#confirmed')).to_have_text('3')
-            expect(panel.locator('#referencePrompt')).to_be_visible()
-            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#jobReferences')).to_have_text('References · 3', timeout=12000)
+            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            panel_click(panel.locator('#openHistory'))
             expect(panel.locator('#attach')).to_be_enabled()
             expect(panel.locator('#reviewHistory')).to_be_visible()
-            panel_click(panel.locator('#changeHistory > summary'))
+            expect(panel.locator('#changeHistory > summary')).to_have_text('Changes in this job')
             seventh = editor.locator('.twe_segment[data-position="6"]')
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
                         .get_by_role('button', name='Restore original'))
@@ -410,9 +436,11 @@ def run_in_chromium(token):
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Not confirmed')
             panel_click(panel.get_by_role('button', name='Inspect changes', exact=True))
             expect(panel.locator('#changeHistory')).to_be_visible()
+            panel_click(panel.locator('#closeTool'))
             panel_click(panel.get_by_role('button', name='Confirm and run QA', exact=True))
             expect(seventh.locator('.twe_confirm_icon button')).to_have_attribute('aria-label', 'Confirmed')
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review', timeout=12000)
+            panel_click(panel.locator('#openHistory'))
             panel_click(panel.locator('#changeHistory .jobline').filter(has_text='Segment #7')
                         .get_by_role('button', name='Restore original'))
             expect(seventh.locator('.twe_target .te_text_container')).to_be_empty()
@@ -484,8 +512,8 @@ def run_in_chromium(token):
             panel_click(panel.locator('[data-tab="discovery"]'))
             panel_click(panel.locator('#runDiscovery'))
             expect(panel.locator('#discoveryStatus')).to_have_text('Discovery complete.',timeout=12000)
-            expect(panel.locator('#referencePrompt')).to_be_visible()
-            panel_click(panel.locator('#promptSkip'))
+            expect(panel.locator('#referencePrompt')).to_be_hidden()
+            expect(panel.locator('#jobReferences')).to_have_text('References · 3')
             expect(panel.locator('#runSummary h2')).to_have_text('Needs review',timeout=12000)
             expect(panel.locator('#runDiscovery')).to_be_enabled()
             panel_click(panel.locator('[data-tab="segments"]'))
@@ -559,12 +587,57 @@ def run_in_chromium(token):
             trial.frames[1].evaluate("fixture.rows[1].target='Gratis returnering inden for 30 dage.';fixture.populate()")
             panel.locator('#editReviewMode').evaluate("select=>select.value='automatic'")
             panel_click(panel.locator('#refreshSuggestions'))
+            panel_click(panel.get_by_role('button',name='Review unconfirmed (2)',exact=True))
             expect(panel.locator('#proposalTarget2')).to_have_count(0)
             expect(panel.locator('#questionTitle')).to_contain_text('need no edits',timeout=12000)
             expect(panel.locator('#referencePrompt')).to_be_hidden()
             assert trial.frames[1].evaluate('Boolean(fixture.rows[1].confirmed)') is False
             assert trial.frames[1].evaluate("document.querySelector('#job-status-button').textContent")=='New'
             print('Writable New job prepared two justified targets automatically, kept the third, confirmed the first and respected a saved manual edit.')
+            # Saved vs active drafts, mixed and fully confirmed proofreading.
+            live=trial.frames[1]
+            live.evaluate("""() => {
+              Object.assign(fixture.rows[0],{source:'50% OFF',target:'50% rabat',confirmed:true});
+              Object.assign(fixture.rows[1],{source:'Birthday banner',target:'Din fødselsdag – din gav e',confirmed:false});
+              Object.assign(fixture.rows[2],{source:'Footer label',target:'Læs mere',confirmed:false});
+              fixture.populate();phraseState.state.translationTable.segments[1]._translationTable.goToDisplayPosition(2);
+              phraseState.setDirty(true);
+            }""")
+            panel_click(panel.locator('#refreshReview'))
+            expect(panel.locator('#draftNotice')).to_contain_text('#2')
+            expect(panel.locator('#draftNotice')).to_contain_text('1 of 2 reviewed')
+            assert not live.evaluate('fixture.rows[1].confirmed')
+            panel_click(panel.get_by_role('button',name='Save draft & review',exact=True))
+            expect(panel.locator('#proposalTarget2')).to_have_value('Din fødselsdag – din gave',timeout=12000)
+            assert not live.evaluate('fixture.rows[1].confirmed')
+            panel_click(panel.locator('#chooseReviewScope'))
+            panel_click(panel.get_by_role('button',name='Review all (3)',exact=True))
+            expect(panel.locator('#proposalTarget2')).to_have_value('Din fødselsdag – din gave')
+            expect(panel.locator('#proposalTarget1')).to_have_count(0)
+            expect(panel.locator('#attach')).to_be_enabled()
+            live.evaluate("fixture.rows.forEach(r=>r.confirmed=true);fixture.populate()")
+            panel_click(panel.locator('#refreshReview'))
+            expect(panel.locator('.proposal-meta')).to_contain_text('Confirmed',timeout=12000)
+            expect(panel.locator('#proposalTarget2')).to_have_value('Din fødselsdag – din gave')
+            expect(panel.locator('#applySuggestion')).to_be_enabled()
+            panel_click(panel.locator('#applySuggestion'))
+            expect(panel.locator('#attach')).to_be_enabled(timeout=16000)
+            assert live.evaluate('fixture.rows[1].target')=='Din fødselsdag – din gave',panel.locator('#event').inner_text()
+            expect(trial.frame_locator('iframe').locator('[data-position="1"] .twe_confirm_icon button')).to_have_attribute('aria-label','Confirmed',timeout=12000)
+            expect(panel.locator('#attach')).to_be_enabled()
+            assert live.evaluate('fixture.rows.every(r=>r.confirmed) && fixture.rows[0].target==="50% rabat"')
+            assert live.evaluate("document.querySelector('#job-status-button').textContent")=='New'
+            # Rereading a draft also resumes automatically after Phrase saves it.
+            live.evaluate("""() => {
+              const row=fixture.rows[1];row.target='En gav e';row.confirmed=false;fixture.populate();
+              phraseState.setDirty(true);
+            }""")
+            panel_click(panel.locator('#refreshReview'))
+            expect(panel.locator('#draftNotice')).to_be_visible()
+            live.evaluate('phraseState.setDirty(false)')
+            expect(panel.locator('#proposalTarget2')).to_have_value('En gave',timeout=18000)
+            assert not live.evaluate('fixture.rows[1].confirmed')
+            print('Verified review scope, user drafts, automatic resumption, client typography and proofreading confirmed targets.')
             # One Phrase-marked group, three different originals, one keep verdict.
             # The fixture propagates only to segment 2; CB must check and finish segment 3.
             scenario=new_job.replace('NewTrial','Repeats')
@@ -595,6 +668,7 @@ def run_in_chromium(token):
             panel_click(panel.locator('#attach'))
             expect(panel.locator('#referencePrompt')).to_be_visible(timeout=12000)
             panel_click(panel.locator('#promptSkip'))
+            panel_click(panel.get_by_role('button',name='Review unconfirmed (3)',exact=True))
             expect(panel.locator('#proposalTarget1')).to_have_value('Shop T-shirts',timeout=15000)
             expect(panel.get_by_text('Also appears in segments 2, 3')).to_be_visible()
             panel_click(panel.locator('#applySuggestion'))

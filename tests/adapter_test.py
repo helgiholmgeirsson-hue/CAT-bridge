@@ -53,25 +53,27 @@ try:
         preview.evaluate((root/'tests/proposal_preview_test.js').read_text())
         preview.evaluate("globalThis.previewFixture=mockProposalWorkflow()")
         for script in ('config.js','core.js','phrase.js','phrase-connection.js','job-list.js','references.js','workspace.js',
-                       'account.js','source-panel.js','review-repetitions.js','review-comments.js','review-qa.js','review-flow.js','panel.js'):
+                       'account.js','reference-store.js','source-panel.js','review-repetitions.js','review-comments.js','review-qa.js','review-flow.js','panel.js'):
             preview.add_script_tag(path=root/'extension'/script)
         print(preview.evaluate("testProposalPreview(previewFixture)"))
         sources=open_panel_fixture()
         sources.evaluate((root/'tests/workspace_test.js').read_text())
         sources.evaluate('mockWorkspace()')
-        for script in ('references.js','workspace.js','account.js'):
+        for script in ('references.js','workspace.js','account.js','reference-store.js'):
             sources.evaluate((root/'extension'/script).read_text())
         print(sources.evaluate('testWorkspaceSources()'))
         sources.evaluate('mockWorkspace()')
         sources.evaluate((root/'extension/source-panel.js').read_text())
         print(sources.evaluate('testWorkspacePanel()'))
+        sources.evaluate((root/'tests/reference_catalog_test.js').read_text())
+        print(sources.evaluate('testReferenceCatalogue()'))
         managed=open_panel_fixture({'width':320,'height':620})
         managed.add_style_tag(path=root/'extension/panel.css')
         for script in ('proposal_preview_test.js','workspace_test.js'):
             managed.evaluate((root/'tests'/script).read_text())
         managed.evaluate('mockManagedPanel()')
         for script in ('core.js','phrase.js','phrase-connection.js','job-list.js','references.js','workspace.js',
-                       'account.js','source-panel.js','review-repetitions.js','review-comments.js','review-qa.js','review-flow.js','panel.js'):
+                       'account.js','reference-store.js','source-panel.js','review-repetitions.js','review-comments.js','review-qa.js','review-flow.js','panel.js'):
             managed.add_script_tag(path=root/'extension'/script)
         print(managed.evaluate('testManagedPanel()'))
         browser.close();print('Adapter integration passed: synthetic Chromium DOM, authenticated HTTP backend, filters, QA, navigation, ignore, edits, confirmation, lock/tag rejection. Extension runtime messaging and URL identity mocked.')

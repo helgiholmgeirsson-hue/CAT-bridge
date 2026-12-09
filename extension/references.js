@@ -198,14 +198,18 @@
 
   async function readFile(file) {
     if (!formats.test(file.name)) throw Error('Unsupported file type.');
-    if (!file.size || file.size > maxFileBytes) throw Error('The file is empty or exceeds 6 MB.');
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (!file.size) throw Error('The file is empty.');
     const format = file.name.split('.').pop().toLowerCase();
+    const plain=['txt','md','csv','tsv','json'].includes(format);
+    if (!plain && file.size>maxFileBytes) throw Error('This structured file exceeds the 6 MB parser limit.');
+    if (file.size>384*1024*1024) throw Error('This file exceeds the active reference budget of 384 MB.');
+    const inputFile=plain && file.size>4*maxText ? file.slice(0,4*maxText) : file;
+    const bytes = new Uint8Array(await inputFile.arrayBuffer());
     const input = ['docx', 'xlsx', 'odt'].includes(format) ? await officeText(bytes, format) : decode(bytes);
     const text = cleanText(/^(xml|tmx|tbx|xlf|xliff|mxliff|sdlxliff)$/.test(format) ? xmlText(input) : input);
     if (!text) throw Error('The file contains no extractable reference text.');
     const name = (file.webkitRelativePath || file.name).split('/').slice(-2).join('/').slice(0, 180);
-    return {title: name, text, kind: 'file', links: textLinks(input)};
+    return {title:name,text,bytes:file.size,kind:'file',links:textLinks(input),partial:inputFile!==file || input.length>maxText};
   }
 
   const tokens = value => new Set((value.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).slice(0, 500));

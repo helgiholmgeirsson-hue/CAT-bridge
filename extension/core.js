@@ -70,8 +70,8 @@
     return (row?.nativeId || jobStatus === 'Accepted') && row?.readOnly === false && row.locked === false
       && row.confirmed === false;
   }
-  function phraseReviewable(row) {
-    return Boolean(row && row.locked === false && (row.confirmed === false || row.confirmed === true && row.readOnly === true) && row.source.trim());
+  function phraseReviewable(row, includeConfirmed=false) {
+    return Boolean(row && row.locked === false && (row.confirmed === false || row.confirmed === true && (includeConfirmed || row.readOnly === true)) && row.source.trim());
   }
   function repetitionPeers(row, rows) {
     if (!row.nativeId || (!row.repetition && !row.firstRepetition && row.repetitionGroup==null) || row.repException) return [];

@@ -139,10 +139,13 @@ async function testWorkspaceSources() {
   await CATAccount.signIn();
   assert(connection() === 'google-oauth2', 'Google is the default managed sign-in connection.');
   assert((await CATAccount.session()).token.length === 128, 'Managed sign-in stores only the verified-flow session.');
+  const sessionDeadline=CATAccount.deadline();
   await chrome.storage.session.remove('catbridge.accountSession');
   assert((await CATAccount.resume()).token.length===128 && !connection(), 'A returning user reuses the provider session silently.');
+  assert(CATAccount.deadline()===sessionDeadline, 'Silent renewal cannot extend the 14-day window.');
   await CATAccount.signOut();
   assert(await CATAccount.resume() === null, 'Signing out clears both the active session and the return preference.');
+  assert(!CATAccount.deadline(), 'Signing out clears the session deadline.');
   await CATAccount.signIn('email');
   assert(connection() === 'Username-Password-Authentication', 'Email uses the configured database connection.');
   await CATAccount.signOut();
@@ -288,7 +291,7 @@ async function testManagedPanel() {
   if (el('workspace').hidden || !el('attach').hidden || scans() !== 1) throw Error('Discovery should attach the active job once.');
 
   if (el('referencePrompt').hidden || !el('linguistIntro').hidden
-      || !el('promptDetail').textContent.includes("I've reviewed the editor.")) throw Error('Offer references without claiming to have read any.');
+      || !el('promptDetail').textContent.includes("Editor reviewed.")) throw Error('Offer references without claiming to have read any.');
   el('promptSkip').click();
   nav('discovery');
   if (el('discovery').hidden || el('chat').hidden) throw Error('Discovery opens beside the persistent conversation.');
@@ -354,7 +357,7 @@ async function testManagedPanel() {
   el('continueReview').click();
   managedFixture.activateAnotherEditor('Unreadable');
   await wait(()=>scans()===5 && !el('send').disabled, 'Finish a partial reference search');
-  if (el('referencePrompt').hidden || !el('linguistIntro').hidden || !el('promptDetail').textContent.includes("couldn't load")) throw Error('Offer the empty-material path when the only source failed.');
+  if (el('referencePrompt').hidden || !el('linguistIntro').hidden || !el('promptDetail').textContent.includes("sources need attention")) throw Error('Offer the empty-material path when the only source failed.');
   el('promptSkip').click();
 
   nav('setup');

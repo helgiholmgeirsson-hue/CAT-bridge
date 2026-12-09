@@ -4,7 +4,7 @@
 async function phraseStateCommand(method, args, expectedJob) {
   'use strict';
   try {
-  const VERSION = '0.9.8';
+  const VERSION = '0.9.9';
   class PhraseAdapterError extends Error {
     constructor(code, message, details) {
       super(message); this.name = 'PhraseAdapterError'; this.code = code;
@@ -139,6 +139,35 @@ async function phraseStateCommand(method, args, expectedJob) {
   }
 
   // ---------- read ----------
+  function pendingEdits() {
+    const list = safe(() => {
+      const entries=table().getUnsavedSegments();
+      return entries && typeof entries!=='string' && typeof entries[Symbol.iterator]==='function' ? Array.from(entries) : null;
+    }, null);
+    if (!list) return {unsavedSegments:null, pendingIds:null};
+    const known = segs();
+    const pending = new Set();
+    for (const entry of list) {
+      const item = raw(entry);
+      const model = item?.model || item;
+      const match = known.find(s => s === item || s.model === model ||
+        (model?.id != null && s.model.id === model.id) || s.model.id === item);
+      if (!match) return {unsavedSegments:list.length, pendingIds:null};
+      pending.add(String(match.model.displayPosition));
+    }
+    return {unsavedSegments:list.length, pendingIds:[...pending]};
+  }
+
+  function projectClient(cfg) {
+    const service = storeState('services');
+    const project = safe(() => storeState('project').project, null) || service.project || cfg.project;
+    const client = project?.client || cfg.client;
+    const uid = client?.uid || project?.clientUid || cfg.clientUid;
+    const name = client?.name || project?.clientName || cfg.clientName;
+    return typeof uid === 'string' && typeof name === 'string' && name.trim()
+      ? {id:uid.slice(0,200),name:name.trim().slice(0,160)} : null;
+  }
+
   function getJob() {
     const tt = storeState('translationTable');
     const cfg = raw(storeState('services').tweConfig) || {};
@@ -155,7 +184,8 @@ async function phraseStateCommand(method, args, expectedJob) {
       steps: Number.isInteger(cfg.projectWorkflowStepsCount) ? cfg.projectWorkflowStepsCount : null,
       workflow: safe(() => twe().jobParts.getOpenedJobParts()[0].workflowStep.name, '') || cfg.workflowStepName || '',
       jobStatus: safe(() => storeState('jobStatus').jobStatusState, null),
-      unsavedSegments: safe(() => table().getUnsavedSegments().length, null),
+      ...pendingEdits(), client:projectClient(cfg),
+      activeId:safe(()=>String(table().getActiveSegment().model.displayPosition),null),
       settings: {
         autoPropagateRepetitions: get(cfg, '_repetitionSettings.autoPropagateRepetitions'),
         confirmRepetitions: get(cfg, '_repetitionSettings.confirmRepetitions'),
@@ -465,7 +495,22 @@ async function lookups(args) {
   if (!Number.isSafeInteger(display) || display < 1) throw Error('Choose a specific segment.');
   if (method === 'comments') return (await fetchComments()).filter(t => t.display === display && t.state !== 'resolved');
   if (job.readOnly !== false) throw Error('Phrase has not granted write access to this job.');
-  if (job.unsavedSegments !== 0) throw Error('Finish your active edit in Phrase, then retry.');
+  if (method === 'saveDraft') {
+    const active = raw(table().getActiveSegment());
+    const before = args.before;
+    if (!before || !job.pendingIds?.includes(String(display)) || active?.model?.displayPosition !== display ||
+        String(active.model.id) !== before.nativeId || active.model.sourceText !== before.source ||
+        active.is_confirmed() !== before.confirmed || isLocked(active) || targetText(active) !== before.target)
+      throw Error('The active draft changed. Refresh review to read it again.');
+    await table().saveCurrentSegment();
+    const after = getSegments().find(row => row.display === display);
+    if (pendingEdits().pendingIds?.includes(String(display)) !== false ||
+        after?.target !== before.target || after.confirmed !== before.confirmed)
+      throw Error('Phrase has not verified the saved draft. Your review can resume when it is saved.');
+    return after;
+  }
+  if (job.unsavedSegments !== 0) throw Error(job.unsavedSegments == null ? 'Phrase could not verify the save state. Refresh review.' :
+    'Phrase has an unsaved draft. Save the draft to continue editing.');
   const native = seg(display);
   const old = args.before;
   const checked = () => {

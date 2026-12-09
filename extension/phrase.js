@@ -321,7 +321,7 @@
     function snapshot(rows, view, coverage = 'mounted', reason = '') {
       const meta = view.meta;
       return {
-        demo: false, nativePhrase: true, jobId: identity.jobId, job: meta.name, project: meta.project,
+        demo: false, nativePhrase: true, projectId:identity.projectId, jobId: identity.jobId, job: meta.name, project: meta.project,
         workflow: meta.workflow, workflowLabel: meta.workflowLabel,
         sourceLang: meta.sourceLang, targetLang: meta.targetLang,
         jobStatus: view.jobStatus, mounted: mounted(view).length,
@@ -361,6 +361,9 @@
       snap.coverage = full ? 'view' : 'mounted';
       snap.readOnly = job.readOnly;
       snap.unsaved = job.unsavedSegments;
+      snap.pendingIds = job.pendingIds;
+      snap.activeId = job.activeId;
+      snap.client = job.client;
       snap.repetitionSettings = job.settings;
       snap.jobTotal = view.total ?? job.totalSegments;
       const known = Core.workflow(job.workflow);
@@ -388,7 +391,7 @@
       const startingView = currentView(doc);
       const live = await stateView(startingView);
       if (cancelled) return {...(live?.snap || snapshot([],startingView)),coverage:'partial',reason:'Scan stopped.'};
-      if (live?.snap.coverage === 'view') return live.snap;
+      if (live?.snap.coverage === 'view' || live?.snap.unsaved > 0) return live.snap;
       if (startingView.reported === 0 && !mounted(startingView).length) return snapshot([], startingView, 'view');
       const scroll = startingView.scroll;
       if (!scroll.clientHeight) throw Error('Open the Phrase editor before scanning its segments.');
@@ -676,7 +679,6 @@
         }
         const base=await scan(true);
         progress.read=base.segments.length;
-        if (base.unsaved > 0) return finish(base,'Finish the active target edit in Phrase, then refresh Discovery.');
         let request = nativeCommand;
         if (!request && stateBridgeReady() && (await stateRequest('health',null,3000).catch(()=>null))?.ok)
           request=(method,args)=>stateRequest(method,args,90000);
@@ -949,10 +951,23 @@
       if (!sameRow(before, current)) throw Error('The Phrase target changed after the restore preview.');
       if (before.target === replacement && before.confirmed === originalConfirmed) return current;
       if (current.confirmed) current = await setConfirmation(current,false,peers);
-      requireRunning();
-      if (current.target !== replacement) current = await applyTarget(current, replacement, true);
-      requireRunning();
-      return originalConfirmed ? setConfirmation(current,true,peers) : current;
+      try {
+        requireRunning();
+        if (current.target !== replacement) current = await applyTarget(current, replacement, true);
+        requireRunning();
+        return originalConfirmed ? await setConfirmation(current,true,peers) : current;
+      } catch(error) {
+        // If only CB's preliminary unconfirmation succeeded, recover it on a clean,
+        // independent segment. Never replace a target that changed during the operation.
+        if (before.confirmed && !cancelled && nativeCommand) {
+          const view=await stateView(currentView(doc)).catch(()=>null);
+          const live=view?.rows.find(row=>row.id===before.id);
+          if (view?.snap.unsaved===0 && sameRow({...before,confirmed:false},live) &&
+              !before.repetition && !before.firstRepetition && before.repetitionGroup==null)
+            await setConfirmation(live,true).catch(()=>{});
+        }
+        throw error;
+      }
     }
 
     const qaPanel = () => doc.querySelector('#qa-panel.active');
@@ -1157,7 +1172,8 @@
       scan,
       discover, discoveryProgress: () => discoveryProgress,
       stop: () => { cancelled = true; revealRequest=null; return {stopped: scanning || discovering || writing || handlingQA}; },
-      reveal, clearReveal, applyTarget, restoreTarget, confirmSegment: (before,peers) => setConfirmation(before,true,peers),
+      reveal, clearReveal, applyTarget, restoreTarget,
+      saveDraft:before=>nativeWrite('saveDraft',before,{}), confirmSegment: (before,peers) => setConfirmation(before,true,peers),
       qa, runQA, loadMoreQA, goToQAIssue, ignoreVerifiedIssue,
     };
   }

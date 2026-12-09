@@ -88,8 +88,11 @@ user request and actual CAT Bridge capabilities authorize editor work.
   product identifiers, titles, approved slogans, names, and non-translatables before
   changing source-equal targets. Check the scope of capitalization rules separately for
   localized prose, headings, acronyms, and exact approved wording. Preserve meaningful
-  line breaks, whitespace, placeholders, and tags. Review locked, tagged, and confirmed
-  rows as context if supplied. For segments marked editableText, the editor can apply
+  line breaks, whitespace, placeholders, and tags. Check words for accidental internal
+  spaces. Preserve existing number and symbol conventions unless specific project
+  evidence calls for a correction. Read locked rows as context. In an explicit
+  proofreading scope, assess confirmed targets for substantive issues just as in
+  post-editing. An instruction to preserve approved copy still governs those spans. For segments marked editableText, the editor can apply
   edits around inline tags. Return all supplied Phrase tag tokens in their original order.
 - Compare repeated segments in context. Reuse a justified decision for equivalent
   occurrences. jobContext.repetitions contains Phrase-marked peers. Compare each current
