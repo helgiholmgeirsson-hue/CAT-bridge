@@ -142,6 +142,7 @@ class ManagedAPI:
                 if data != {}:
                     raise ValueError('This check requires an empty request.')
                 result = {'ok': True, 'apiConfigured': True, 'model': server.MODEL,
+                          'phaseRouting': int(server.PROVIDER == 'openai'),
                           'consentId': sha256(subject.encode('utf-8')).hexdigest()[:32]} if path == '/pair' else server.check_ai()
                 return reply('200 OK', result)
             data = server.valid_request(data)
