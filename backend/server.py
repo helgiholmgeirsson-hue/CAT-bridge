@@ -166,12 +166,21 @@ PHASE_MODELS = {
     'chat': 'gpt-6.2-astra', 'comments': 'gpt-6.2-astra',
 }
 
+# Clients opt into this fixed profile only after pairing. An older client
+# verifies 6.2 + medium on every response, so keep its original routes intact.
+ROLE_ROUTES = {
+    'discovery': ('gpt-6.2-sol', 'medium'), 'qa': ('gpt-6.2-sol', 'medium'),
+    'review': ('gpt-6.3-astra', 'medium'), 'editing': ('gpt-6.3-astra', 'medium'),
+    'chat': ('gpt-6.3-astra', 'high'), 'comments': ('gpt-6.3-astra', 'high'),
+}
+
 
 class PhaseRequest:
     """One HTTP request, including any public lookup and second pass. Never shared."""
-    def __init__(self, phase):
+    def __init__(self, phase, role_routing=False):
         self.phase = phase
-        self.model = PHASE_MODELS[phase]
+        self.role_routing = role_routing
+        self.model, self.effort = ROLE_ROUTES[phase] if role_routing else (PHASE_MODELS[phase], 'medium')
         self.actual = None
         self.start = monotonic()
         self.usage = dict(inputTokens=0, outputTokens=0, cachedInputTokens=0,
@@ -181,6 +190,12 @@ class PhaseRequest:
         if not isinstance(response, dict):
             raise ProviderError('api_response_invalid', 'Incomplete AI response.')
         model = response.get('model')
+        if self.role_routing:
+            reasoning = response.get('reasoning')
+            if not isinstance(model, str) or not re.fullmatch(re.escape(self.model) + r'(?:-\d{4}-\d{2}-\d{2})?', model):
+                raise ProviderError('api_response_invalid', 'Missing or unexpected model for this role.')
+            if isinstance(reasoning, dict) and reasoning.get('effort', self.effort) != self.effort:
+                raise ProviderError('api_response_invalid', 'Unexpected reasoning effort for this role.')
         if model is not None:
             if not isinstance(model, str) or not (model == self.model or model.startswith(self.model + '-')):
                 raise ProviderError('api_response_invalid', 'Unexpected model for this phase.')
@@ -203,7 +218,8 @@ class PhaseRequest:
                 self.usage['complete'] = False
 
     def metadata(self):
-        return {'phase': self.phase, 'model': self.actual or self.model, 'effort': 'medium',
+        return {'phase': self.phase, 'model': self.actual or self.model, 'effort': self.effort,
+                **({'roleRouting': 1} if self.role_routing else {}),
                 'usage': self.usage, 'durationMs': round((monotonic() - self.start) * 1000)}
 
 
@@ -239,8 +255,8 @@ def openai_json(messages, timeout=90, max_completion_tokens=8192, *, api_key=Non
         ],
         'text': {'format': {'type': 'json_object'}},
     }
-    if body['model'].startswith(('gpt-6.2-astra', 'gpt-6.2-sol')):
-        body['reasoning'] = {'effort': 'medium'}
+    if route or body['model'].startswith(('gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra')):
+        body['reasoning'] = {'effort': route.effort if route else 'medium'}
     if tools:
         body.update(tools=list(tools), parallel_tool_calls=False)
     response_data = provider_response(body, key, timeout)
@@ -624,7 +640,7 @@ def research_public(requests, segments, route=None):
             else:
                 response = provider_response({
                     'model': route.model if route else MODEL, 'store': False, 'max_output_tokens': 1800,
-                    **({'reasoning': {'effort': 'medium'}} if route else {}),
+                    **({'reasoning': {'effort': route.effort}} if route else {}),
                     'tools': [{'type': 'web_search'}], 'tool_choice': 'required',
                     'input': [{'role': 'developer', 'content': 'Look up this public name or term. Cite an official primary source and an independent source when available. Search only for the supplied term.'},
                               {'role': 'user', 'content': term}],
@@ -658,6 +674,10 @@ def research_public(requests, segments, route=None):
                 cited_by_row.setdefault(row['id'], set()).update(by_term[term_key])
             else:
                 missed.add(row['id'])
+        except ProviderError as error:
+            if route and route.role_routing and error.code == 'api_response_invalid':
+                raise
+            missed.add(row['id'])
         except (ValueError, OSError):
             missed.add(row['id'])
     return references, missed, cited_by_row
@@ -717,6 +737,9 @@ def comment_decision(result, segment, messages, research_unresolved):
 def ai(d):
     if d.get('authorized') is not True: raise ValueError('Explicit authorization required for external AI.')
     job = d.get('jobContext')
+    if 'roleRouting' in d and (type(d['roleRouting']) is not int or d['roleRouting'] != 1
+                               or not isinstance(job, dict) or 'phase' not in job):
+        raise ValueError('This AI routing profile is unavailable. Reconnect to CAT Bridge.')
     if not isinstance(job, dict) or 'phase' not in job:
         return _ai(d)
     phase = job['phase']
@@ -734,7 +757,7 @@ def ai(d):
                        and isinstance(w.get('message'), str) and w['message'].strip() for w in issues)
             or ids != {w['id'] for w in issues}):
             raise ValueError('QA must match the supplied native warnings and segments.')
-    route = PhaseRequest(phase)
+    route = PhaseRequest(phase, role_routing='roleRouting' in d)
     result = _ai(d, route)
     return {**result, **route.metadata()}
 
