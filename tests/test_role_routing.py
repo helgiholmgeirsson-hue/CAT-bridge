@@ -40,6 +40,35 @@ class RoleRouting(unittest.TestCase):
             self.assertEqual((output['phase'], output['effort'], output['model'], output['roleRouting']),
                              (phase, effort, model + '-2026-12-01', 1))
 
+    def test_low_review_is_negotiated_by_each_client(self):
+        self.assertEqual(self.post({}, '/pair')['lowReview'], 1)
+        with patch.object(old.server, 'PROVIDER', 'anthropic'):
+            self.assertEqual(self.post({}, '/pair')['lowReview'], 0)
+        for payload, expected in [(modern('review', lowReview=1, effort='max'), 'low'),
+                                  (modern('review'), 'medium'), (modern('chat'), 'high'),
+                                  (modern('qa'), 'medium')]:
+            output = self.post(payload)
+            body = self.calls[-1]
+            self.assertEqual((output['effort'], body['reasoning']['effort']), (expected, expected))
+
+    def test_low_profile_is_limited_to_valid_role_review(self):
+        for version in (0, 2, True, 1.0, '1', None):
+            self.post(modern('review', lowReview=version), expected='400 Bad Request')
+        for phase in ('chat', 'comments', 'discovery', 'qa', 'editing'):
+            self.post(modern(phase, lowReview=1), expected='400 Bad Request')
+        self.post(old.request('review', lowReview=1), expected='400 Bad Request')
+        self.assertFalse(self.calls)
+
+    def test_low_review_lookup_uses_the_same_profile_on_reassessment(self):
+        sequence = [dict(research=[{'id': '7', 'term': 'door'}]), {}, old.keep()]
+        self.produce = lambda body: old.response(body['model'], sequence.pop(0))
+        data = modern('review', lowReview=1)
+        data['jobContext'].update(discovery={'mode': 'full'}, writable=False)
+        out = self.post(data)
+        self.assertEqual(out['usage']['calls'], 3)
+        self.assertEqual([(b['model'], b['reasoning']['effort']) for b in self.calls], [(ASTRA, 'low')] * 3)
+        self.assertEqual(self.calls[1]['tools'], [{'type': 'web_search'}])
+
     def test_invalid_profiles_cannot_reach_the_provider(self):
         for version in (0, 2, True, 1.0, '1', None):
             self.post(old.request('review', roleRouting=version), expected='400 Bad Request')
@@ -58,7 +87,7 @@ class RoleRouting(unittest.TestCase):
         self.assertEqual(self.calls[1]['tools'], [{'type': 'web_search'}])
 
     def test_parallel_old_and_new_clients_do_not_mix_models_or_effort(self):
-        wait = threading.Barrier(4, timeout=5)
+        wait = threading.Barrier(5, timeout=5)
 
         def simulate(body):
             wait.wait()
@@ -67,7 +96,8 @@ class RoleRouting(unittest.TestCase):
         self.produce = simulate
         cases = [(modern('chat'), ASTRA, 'high'), (modern('review'), ASTRA, 'medium'),
                  (modern('qa'), old.SOL, 'medium'), (old.request('chat'), old.ASTRA, 'medium')]
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        cases.append((modern('review', lowReview=1), ASTRA, 'low'))
+        with ThreadPoolExecutor(max_workers=5) as pool:
             jobs = [pool.submit(self.post, data) for data, _, _ in cases]
             for (data, model, effort), job in zip(cases, jobs):
                 out = job.result(timeout=10)

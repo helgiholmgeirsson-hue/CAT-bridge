@@ -177,10 +177,16 @@ ROLE_ROUTES = {
 
 class PhaseRequest:
     """One HTTP request, including any public lookup and second pass. Never shared."""
-    def __init__(self, phase, role_routing=False):
+    def __init__(self, phase, role_routing=False, *, low_review=False):
         self.phase = phase
         self.role_routing = role_routing
         self.model, self.effort = ROLE_ROUTES[phase] if role_routing else (PHASE_MODELS[phase], 'medium')
+        # A paired client may select the fixed Low review profile. Keep the
+        # shared role map immutable for parallel specialists and older panels.
+        if low_review:
+            if not role_routing or phase != 'review':
+                raise ValueError('Low review requires the main review phase.')
+            self.effort = 'low'
         self.actual = None
         self.start = monotonic()
         self.usage = dict(inputTokens=0, outputTokens=0, cachedInputTokens=0,
@@ -740,6 +746,9 @@ def ai(d):
     if 'roleRouting' in d and (type(d['roleRouting']) is not int or d['roleRouting'] != 1
                                or not isinstance(job, dict) or 'phase' not in job):
         raise ValueError('This AI routing profile is unavailable. Reconnect to CAT Bridge.')
+    if 'lowReview' in d and (type(d['lowReview']) is not int or d['lowReview'] != 1
+                             or 'roleRouting' not in d or job['phase'] != 'review'):
+        raise ValueError('Invalid main review profile.')
     if not isinstance(job, dict) or 'phase' not in job:
         return _ai(d)
     phase = job['phase']
@@ -757,7 +766,7 @@ def ai(d):
                        and isinstance(w.get('message'), str) and w['message'].strip() for w in issues)
             or ids != {w['id'] for w in issues}):
             raise ValueError('QA must match the supplied native warnings and segments.')
-    route = PhaseRequest(phase, role_routing='roleRouting' in d)
+    route = PhaseRequest(phase, role_routing='roleRouting' in d, low_review='lowReview' in d)
     result = _ai(d, route)
     return {**result, **route.metadata()}
 
